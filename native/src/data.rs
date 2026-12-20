@@ -83,6 +83,19 @@ pub fn weekday(y: u32, m: u32, d: u32) -> u32 {
     let y = if m < 3 { y - 1 } else { y };
     (y + y / 4 - y / 100 + y / 400 + t[(m - 1) as usize] + d) % 7
 }
+/// Day of the year, 1-based.
+pub fn ordinal(y: u32, m: u32, d: u32) -> u32 { (1..m).map(|mm| days_in_month(y, mm)).sum::<u32>() + d }
+pub fn days_in_year(y: u32) -> u32 { if days_in_month(y, 2) == 29 { 366 } else { 365 } }
+fn iso_weeks_in_year(y: u32) -> u32 {
+    let p = |y: u32| (y + y / 4 - y / 100 + y / 400) % 7;
+    if p(y) == 4 || p(y - 1) == 3 { 53 } else { 52 }
+}
+/// ISO 8601 week number (weeks start on Monday; week 1 holds the first Thursday).
+pub fn iso_week(y: u32, m: u32, d: u32) -> u32 {
+    let wd = match weekday(y, m, d) { 0 => 7, n => n };
+    let w = (ordinal(y, m, d) as i32 - wd as i32 + 10) / 7;
+    if w < 1 { iso_weeks_in_year(y - 1) } else if w as u32 > iso_weeks_in_year(y) { 1 } else { w as u32 }
+}
 pub fn add_days(y: u32, m: u32, d: u32, n: i32) -> (u32, u32, u32) {
     let (mut y, mut m, mut d) = (y as i32, m as i32, d as i32 + n);
     loop {

@@ -91,18 +91,18 @@ impl App {
         let ac = C::rgb(self.accent());
         // tab rail
         self.g.rect(R::new(p.x + 58.0, p.y + 14.0, 1.0, p.h - 28.0), line());
-        let tabs = [(Tab::Home, "home"), (Tab::Music, "music"), (Tab::Calendar, "calendar"), (Tab::Timer, "timer"), (Tab::Clipboard, "clipboard"), (Tab::Shelf, "folder"), (Tab::Controls, "sliders")];
+        let tabs = [(Tab::Home, "home"), (Tab::Music, "music"), (Tab::Calendar, "calendar"), (Tab::Timer, "timer"), (Tab::Clipboard, "clipboard"), (Tab::Shelf, "folder"), (Tab::Controls, "sliders"), (Tab::Widgets, "widgets")];
         for (i, (t, ic)) in tabs.iter().enumerate() {
-            let b = R::new(p.x + 9.0, p.y + 16.0 + i as f32 * 44.0, 40.0, 40.0);
+            let b = R::new(p.x + 10.0, p.y + 14.0 + i as f32 * 41.0, 38.0, 38.0);
             self.rail_button(b, *t, ic, ac);
         }
         if !self.d.shelf.is_empty() {
-            let bx = p.x + 9.0 + 32.0; let by = p.y + 16.0 + 5.0 * 44.0 + 2.0;
+            let bx = p.x + 10.0 + 30.0; let by = p.y + 14.0 + 5.0 * 41.0 + 1.0;
             self.g.rrect(R::new(bx - 2.0, by, 17.0, 15.0), 7.5, TEXT);
             let n = self.d.shelf.len().to_string();
             self.g.text(&n, R::new(bx - 2.0, by, 17.0, 15.0), 9.5, 700, C::rgb(0x111111), Align::Center);
         }
-        let b = R::new(p.x + 9.0, p.bottom() - 54.0, 40.0, 40.0);
+        let b = R::new(p.x + 10.0, p.bottom() - 52.0, 38.0, 38.0);
         self.rail_button(b, Tab::Settings, "gear", ac);
         let v = R::new(p.x + 78.0, p.y + 18.0, p.w - 98.0, p.h - 38.0);
         match self.tab {
@@ -112,6 +112,7 @@ impl App {
             Tab::Calendar => self.view_calendar(v),
             Tab::Clipboard => self.view_clipboard(v),
             Tab::Shelf => self.view_shelf(v),
+            Tab::Widgets => self.view_widgets(v),
             Tab::Controls => self.view_controls(v),
             Tab::Settings => self.view_settings(v),
         }
@@ -119,7 +120,7 @@ impl App {
     fn rail_button(&mut self, b: R, t: Tab, ic: &str, ac: C) {
         let on = self.tab == t;
         if on { self.g.rrect(b, 12.0, ac); } else if self.hovered(Act::Tab(t)) { self.g.rrect(b, 12.0, card2()); }
-        icon(self, ic, b.x + 11.0, b.y + 11.0, 18.0, if on { C::rgb(0x111111) } else if self.hovered(Act::Tab(t)) { TEXT } else { MUTED });
+        icon(self, ic, b.x + 10.0, b.y + 10.0, 18.0, if on { C::rgb(0x111111) } else if self.hovered(Act::Tab(t)) { TEXT } else { MUTED });
         self.hit_add(b, Act::Tab(t));
     }
 
@@ -479,7 +480,7 @@ impl App {
             self.g.circle(x, y + 13.0, 13.0, C::rgb(*c));
             self.hit_add(R::new(x - 14.0, y - 1.0, 28.0, 28.0), Act::Accent(i));
         }
-        let about = format!("Asmo 2.3 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
+        let about = format!("Asmo 2.4 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
         self.g.text(&about, R::new(v.x, v.bottom() - 20.0, v.w, 18.0), 12.0, 400, MUTED, Align::Left);
     }
 }
@@ -499,9 +500,11 @@ impl App {
             self.hit_add(b, a);
         }
         self.g.text(&format!("{} {}", MONTHS[(cm as usize + 11) % 12], cy), R::new(cal.x + 34.0, cal.y, cal.w - 68.0, 30.0), 14.0, 600, TEXT, Align::Center);
-        let cw = cal.w / 7.0;
+        let wk = 26.0;
+        let cw = (cal.w - wk) / 7.0;
+        self.g.text("Wk", R::new(cal.x, cal.y + 40.0, wk, 18.0), 10.5, 700, ac.a(0.8), Align::Center);
         for (i, d) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
-            self.g.text(d, R::new(cal.x + i as f32 * cw, cal.y + 40.0, cw, 18.0), 11.0, 400, MUTED, Align::Center);
+            self.g.text(d, R::new(cal.x + wk + i as f32 * cw, cal.y + 40.0, cw, 18.0), 11.0, 400, MUTED, Align::Center);
         }
         let (ty, tm, td, _, _) = data::now();
         let first_wd = (data::weekday(cy, cm, 1) + 6) % 7; // Monday first
@@ -509,7 +512,8 @@ impl App {
         let with_rem: std::collections::HashSet<u64> = self.d.reminders.iter().map(|r| data::day_of(r.when)).collect();
         for i in 0..42 {
             let (y, m, d) = data::add_days(sy, sm, sd, i);
-            let b = R::new(cal.x + (i % 7) as f32 * cw + 2.0, cal.y + 62.0 + (i / 7) as f32 * 38.0, cw - 4.0, 34.0);
+            if i % 7 == 0 { self.g.text(&data::iso_week(y, m, d).to_string(), R::new(cal.x, cal.y + 62.0 + (i / 7) as f32 * 38.0, wk, 34.0), 10.5, 600, ac.a(0.8), Align::Center); }
+            let b = R::new(cal.x + wk + (i % 7) as f32 * cw + 2.0, cal.y + 62.0 + (i / 7) as f32 * 38.0, cw - 4.0, 34.0);
             let sel = (y, m, d) == self.cal_sel;
             let today = (y, m, d) == (ty, tm, td);
             let a = Act::CalDay(y, m, d);
@@ -679,6 +683,57 @@ fn clamp_y(r: R, area: R) -> R {
     R::new(r.x, top, r.w, (bottom - top).max(0.0))
 }
 
+impl App {
+    // ------------------------------------------------------------ desktop widgets
+    fn view_widgets(&mut self, v: R) {
+        let ac = C::rgb(self.accent());
+        self.g.text("DESKTOP WIDGETS", R::new(v.x, v.y, 300.0, 16.0), 11.0, 600, MUTED, Align::Left);
+        self.g.text("Drag a widget on the desktop to move it. Right-click it for more.", R::new(v.x, v.y + 18.0, v.w, 16.0), 12.0, 400, MUTED, Align::Left);
+        let colw = (v.w - 16.0) / 2.0;
+        for i in 0..crate::widgets::COUNT {
+            let on = self.s.widgets_on.get(i).copied().unwrap_or(false);
+            let row = R::new(v.x + (i % 2) as f32 * (colw + 16.0), v.y + 46.0 + (i / 2) as f32 * 46.0, colw, 40.0);
+            let a = Act::WidgetOn(i);
+            self.g.rrect(row, 12.0, if self.hovered(a) { card2() } else { card() });
+            let sw = R::new(row.x + 12.0, row.cy() - 10.0, 36.0, 20.0);
+            self.g.rrect(sw, 10.0, if on { ac } else { card2() });
+            self.g.circle(if on { sw.right() - 10.0 } else { sw.x + 10.0 }, sw.cy(), 7.0, if on { C::rgb(0x111111) } else { MUTED });
+            self.g.text(crate::widgets::NAMES[i], R::new(row.x + 60.0, row.y, row.w - 70.0, row.h), 13.0, 500, TEXT, Align::Left);
+            self.hit_add(row, a);
+        }
+        let mut y = v.y + 46.0 + 3.0 * 46.0 + 10.0;
+        let chips = |me: &mut App, y: f32, label: &str, opts: &[&str], cur: usize, act: &dyn Fn(usize) -> Act| {
+            me.g.text(label, R::new(v.x, y, 80.0, 28.0), 13.0, 400, TEXT, Align::Left);
+            for (i, o) in opts.iter().enumerate() {
+                let b = R::new(v.x + 80.0 + i as f32 * 88.0, y, 82.0, 28.0);
+                let a = act(i);
+                me.g.rrect(b, 8.0, if me.hovered(a) { line() } else { card2() });
+                if cur == i { me.g.rrect_line(b.inset(1.0), 7.0, ac, 2.0); }
+                me.g.text(o, b, 12.0, 600, TEXT, Align::Center);
+                me.hit_add(b, a);
+            }
+        };
+        chips(self, y, "Style", &["Card", "Glass", "Minimal"], self.s.widget_style as usize, &|i| Act::WidgetStyle(i as u8));
+        y += 36.0;
+        chips(self, y, "Size", &["Small", "Medium", "Large"], self.s.widget_size as usize, &|i| Act::WidgetSize(i as u8));
+        y += 42.0;
+        for (a, label, on) in [(Act::WidgetLock, "Lock positions", self.s.widget_lock), (Act::WidgetSeconds, "Show seconds on the clock", self.s.widget_seconds)] {
+            let row = R::new(v.x, y, 300.0, 30.0);
+            if self.hovered(a) { self.g.rrect(R::new(row.x - 6.0, row.y, row.w + 12.0, row.h), 8.0, card()); }
+            let sw = R::new(row.x, row.cy() - 10.0, 36.0, 20.0);
+            self.g.rrect(sw, 10.0, if on { ac } else { card2() });
+            self.g.circle(if on { sw.right() - 10.0 } else { sw.x + 10.0 }, sw.cy(), 7.0, if on { C::rgb(0x111111) } else { MUTED });
+            self.g.text(label, R::new(row.x + 48.0, row.y, row.w - 48.0, row.h), 13.0, 400, TEXT, Align::Left);
+            self.hit_add(row, a);
+            y += 34.0;
+        }
+        let rb = R::new(v.right() - 140.0, y - 34.0 * 2.0 + 2.0, 140.0, 30.0);
+        self.g.rrect(rb, 9.0, if self.hovered(Act::WidgetReset) { line() } else { card2() });
+        self.g.text("Reset positions", rb, 12.5, 500, TEXT, Align::Center);
+        self.hit_add(rb, Act::WidgetReset);
+    }
+}
+
 fn time_label(h24: bool, h: u32, m: u32) -> String {
     if h24 { format!("{:02}:{:02}", h, m) } else { format!("{}:{:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, m, if h < 12 { "AM" } else { "PM" }) }
 }
@@ -729,6 +784,12 @@ pub fn icon_g(g: &crate::gfx::Gfx, name: &str, x: f32, y: f32, size: f32, c: C) 
             if name == "binfull" { g.fill_poly(&[p(7.6, 11.0), p(16.4, 11.0), p(15.9, 18.5), p(8.1, 18.5)], c.a(0.55)); }
             else { g.poly(&[p(10.0, 11.0), p(10.0, 17.0)], c, w); g.poly(&[p(14.0, 11.0), p(14.0, 17.0)], c, w); }
         }
+        "widgets" => {
+            g.rrect_line(crate::gfx::R::new(x + 3.0 * k, y + 3.0 * k, 8.0 * k, 10.0 * k), 2.0 * k, c, w);
+            g.rrect_line(crate::gfx::R::new(x + 13.0 * k, y + 3.0 * k, 8.0 * k, 6.0 * k), 2.0 * k, c, w);
+            g.rrect_line(crate::gfx::R::new(x + 13.0 * k, y + 11.0 * k, 8.0 * k, 10.0 * k), 2.0 * k, c, w);
+            g.rrect_line(crate::gfx::R::new(x + 3.0 * k, y + 15.0 * k, 8.0 * k, 6.0 * k), 2.0 * k, c, w);
+        }
         "search" => { let (cx, cy) = p(10.5, 10.5); g.ring(cx, cy, 6.5 * k, c, w); g.poly(&[p(15.5, 15.5), p(20.0, 20.0)], c, w); }
         "prev" => { g.poly(&[p(6.0, 5.0), p(6.0, 19.0)], c, w * 1.2); g.fill_poly(&[p(19.0, 5.0), p(8.5, 12.0), p(19.0, 19.0)], c); }
         "next" => { g.poly(&[p(18.0, 5.0), p(18.0, 19.0)], c, w * 1.2); g.fill_poly(&[p(5.0, 5.0), p(15.5, 12.0), p(5.0, 19.0)], c); }
@@ -762,13 +823,13 @@ pub fn icon_g(g: &crate::gfx::Gfx, name: &str, x: f32, y: f32, size: f32, c: C) 
 }
 
 // ============================================================ weather drawings (Asmo's own, not emoji)
-fn weather_icon(a: &mut App, code: i32, x: f32, y: f32, size: f32) {
+fn weather_icon(a: &mut App, code: i32, x: f32, y: f32, size: f32) { weather_icon_g(&a.g, code, x, y, size) }
+pub fn weather_icon_g(g: &crate::gfx::Gfx, code: i32, x: f32, y: f32, size: f32) {
     let k = size / 24.0;
     let p = |px: f32, py: f32| (x + px * k, y + py * k);
     let sun = C::rgb(0xffc44d);
     let cloud = C::rgb(0xd9dbe3);
     let rain = C::rgb(0x5aa9ff);
-    let g = &a.g;
     let draw_cloud = |g: &crate::gfx::Gfx, dx: f32, dy: f32, col: C| {
         let (cx, cy) = p(9.0 + dx, 14.0 + dy); g.circle(cx, cy, 4.5 * k, col);
         let (cx, cy) = p(14.0 + dx, 11.5 + dy); g.circle(cx, cy, 5.5 * k, col);

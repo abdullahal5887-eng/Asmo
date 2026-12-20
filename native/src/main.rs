@@ -10,6 +10,7 @@ mod net;
 mod phone;
 mod sys;
 mod ui;
+mod widgets;
 
 use gfx::{Gfx, R};
 use media::{Cmd, Media};
@@ -41,6 +42,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_APP_DROP: u32 = WM_APP + 4;
 const WM_APP_PHONE: u32 = WM_APP + 5;
+const ID_WIDGETS: usize = 5;
 const ID_ANIM: usize = 1;
 const ID_TICK: usize = 2;
 const ID_CLOSE: usize = 3;
@@ -68,9 +70,16 @@ pub struct Settings {
     pub tb_orig: Option<u32>,
     pub glass: bool,
     pub glass_tint: u8,
+    pub widgets_on: Vec<bool>,
+    pub widget_pos: Vec<Option<(f32, f32)>>,
+    pub widget_style: u8,
+    pub widget_size: u8,
+    pub widget_lock: bool,
+    pub widget_seconds: bool,
 }
 impl Default for Settings {
-    fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, phone: true, accent: 0, dock: true, hide_taskbar: true, dock_size: 48, dock_magnify: true, dock_reserve: true, tb_orig: None, glass: false, glass_tint: 1 } }
+    fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, phone: true, accent: 0, dock: true, hide_taskbar: true, dock_size: 48, dock_magnify: true, dock_reserve: true, tb_orig: None, glass: false, glass_tint: 1,
+        widgets_on: vec![true, true, false, true, false, false], widget_pos: vec![None; 6], widget_style: 0, widget_size: 1, widget_lock: false, widget_seconds: false } }
 }
 fn settings_path() -> std::path::PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
@@ -81,7 +90,7 @@ fn load_settings() -> Settings {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tab { Home, Music, Calendar, Timer, Clipboard, Shelf, Controls, Settings }
+pub enum Tab { Home, Music, Calendar, Timer, Clipboard, Shelf, Controls, Widgets, Settings }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -91,6 +100,7 @@ pub enum Act {
     ClipCopy(u64), ClipDel(u64), ClipClear, ClipList,
     ShelfOpen(u64), ShelfDel(u64), ShelfClear, ShelfReceived, ShelfList,
     DockToggle(u8), DockSize(u32), Look(bool), Tint(u8),
+    WidgetOn(usize), WidgetStyle(u8), WidgetSize(u8), WidgetLock, WidgetSeconds, WidgetReset,
 }
 
 pub struct Timer { pub total: u32, pub left: u32, pub running: bool, pub end_at: Option<Instant>, pub mode: &'static str, pub sessions: u32, pub preset: usize, pub custom: u32 }
@@ -154,6 +164,7 @@ pub struct App {
     pub dock: Option<Box<dock::Dock>>,
     pub island_now: (R, f32),
     pub shapes: Vec<sys::Shape>,
+    pub widgets: Option<Box<widgets::Widgets>>,
 }
 
 static mut APP: Option<Box<App>> = None;
@@ -523,8 +534,14 @@ impl App {
             Act::DockToggle(_) => { self.s.dock_reserve = !self.s.dock_reserve; self.save(); self.dock_render(); }
             Act::DockSize(n) => { self.s.dock_size = n; self.save(); self.dock_render(); }
             Act::Look(on) => { self.s.glass = on; self.save(); self.apply_glass(); }
-            Act::Tint(t) => { self.s.glass_tint = t.min(2); self.save(); self.apply_glass(); }
-            Act::Accent(i) => { self.s.accent = i; self.save(); self.dock_render(); }
+            Act::WidgetOn(i) => { if let Some(v) = self.s.widgets_on.get_mut(i) { *v = !*v; } self.save(); self.apply_widgets(); }
+            Act::WidgetStyle(n) => { self.s.widget_style = n.min(2); self.save(); self.widgets_update(true); }
+            Act::WidgetSize(n) => { self.s.widget_size = n.min(2); self.save(); if let Some(w) = self.widgets.as_mut() { let s = self.s.clone(); w.relayout(&s); } self.widgets_update(true); }
+            Act::WidgetLock => { self.s.widget_lock = !self.s.widget_lock; self.save(); }
+            Act::WidgetSeconds => { self.s.widget_seconds = !self.s.widget_seconds; self.save(); self.widgets_update(true); }
+            Act::WidgetReset => { self.s.widget_pos = vec![None; widgets::COUNT]; self.save(); if let Some(w) = self.widgets.as_mut() { let s = self.s.clone(); w.relayout(&s); } self.widgets_update(true); }
+            Act::Tint(t) => { self.s.glass_tint = t.min(2); self.save(); self.apply_glass(); self.widgets_update(true); }
+            Act::Accent(i) => { self.s.accent = i; self.save(); self.dock_render(); self.widgets_update(true); }
             Act::Preset(i) => {
                 let (m, mode) = [(25, "Focus"), (50, "Focus"), (5, "Break"), (15, "Break")][i.min(3)];
                 self.timer.preset = i; self.set_timer(m * 60, mode);
@@ -542,6 +559,74 @@ impl App {
         }
         self.render();
     }
+    // ------------------------------------------------------------ desktop widgets
+    pub fn apply_widgets(&mut self) {
+        while self.s.widgets_on.len() < widgets::COUNT { self.s.widgets_on.push(false); }
+        while self.s.widget_pos.len() < widgets::COUNT { self.s.widget_pos.push(None); }
+        let any = self.s.widgets_on.iter().any(|b| *b);
+        if any && self.widgets.is_none() {
+            let inst: HINSTANCE = unsafe { GetModuleHandleW(None).map(|m| m.into()).unwrap_or_default() };
+            if let Ok(w) = widgets::Widgets::new(inst) { self.widgets = Some(Box::new(w)); }
+        }
+        if let Some(w) = self.widgets.as_mut() {
+            let s = self.s.clone();
+            w.sync(&s);
+            if !any { w.destroy(); self.widgets = None; }
+        }
+        self.widgets_update(true);
+    }
+    pub fn widgets_update(&mut self, force: bool) {
+        if self.widgets.is_none() { return; }
+        let m = self.media.lock().map(|g| g.clone()).unwrap_or_default();
+        let ctx = widgets::Ctx {
+            s: &self.s, m: &m,
+            weather: self.weather.lock().ok().and_then(|g| g.clone()),
+            reminder_days: self.d.reminders.iter().filter(|r| !r.done).map(|r| data::day_of(r.when)).collect(),
+            accent: ACCENTS[self.s.accent.min(ACCENTS.len() - 1)],
+        };
+        let w = self.widgets.as_mut().unwrap();
+        w.update(&ctx, m.art.as_deref(), m.art_gen, force);
+    }
+    /// A widget was clicked.
+    fn widget_act(&mut self, a: widgets::WAct) {
+        match a {
+            widgets::WAct::Media(0) => self.media_cmd(Cmd::Prev),
+            widgets::WAct::Media(1) => self.media_cmd(Cmd::Toggle),
+            widgets::WAct::Media(_) => self.media_cmd(Cmd::Next),
+            widgets::WAct::TaskManager => sys::open("taskmgr.exe"),
+            widgets::WAct::OpenTab(t) => {
+                self.hidden_user = false; self.apply_visibility();
+                self.tab = match t { 1 => Tab::Music, 2 => Tab::Calendar, _ => Tab::Home };
+                if self.tab == Tab::Calendar { let (y, m, d, _, _) = data::now(); self.cal_sel = (y, m, d); self.cal_month = (y, m); }
+                self.open();
+                unsafe { SetTimer(self.hwnd, ID_CLOSE, 4000, None); }
+            }
+        }
+        self.widgets_update(true);
+    }
+    fn widget_menu(&mut self, h: HWND) {
+        let Some(kind) = self.widgets.as_ref().and_then(|w| w.kind_of(h)) else { return };
+        unsafe {
+            let m = CreatePopupMenu().unwrap_or_default();
+            let _ = AppendMenuW(m, MF_STRING | if self.s.widget_lock { MF_CHECKED } else { MF_UNCHECKED }, 1, w!("Lock widget positions"));
+            let _ = AppendMenuW(m, MF_STRING, 2, w!("Hide this widget"));
+            let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(m, MF_STRING, 3, w!("Widget settings…"));
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetForegroundWindow(h);
+            let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, None).0;
+            let _ = PostMessageW(h, WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(m);
+            match cmd {
+                1 => { self.s.widget_lock = !self.s.widget_lock; self.save(); }
+                2 => { if let Some(v) = self.s.widgets_on.get_mut(kind) { *v = false; } self.save(); self.apply_widgets(); }
+                3 => { self.hidden_user = false; self.apply_visibility(); self.tab = Tab::Widgets; self.open(); }
+                _ => {}
+            }
+        }
+    }
+
     /// Switch between the solid and glass looks on every Asmo window.
     pub fn apply_glass(&mut self) {
         let level = if self.s.glass { self.s.glass_tint.min(2) + 1 } else { 0 };
@@ -770,10 +855,11 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             ID_TICK => a.tick(),
             ID_CLOSE => { let _ = KillTimer(h, ID_CLOSE); a.close(); }
             ID_WEATHER => a.fetch_weather(),
+            ID_WIDGETS => a.widgets_update(false),
             _ => {}
         },
         WM_APP_MEDIA => a.on_media(),
-        WM_APP_REDRAW => a.render(),
+        WM_APP_REDRAW => { a.render(); a.widgets_update(false); }
         WM_CLIPBOARDUPDATE => a.on_clipboard(),
         WM_APP_DROP => a.on_drop(),
         WM_APP_PHONE => a.on_phone(),
@@ -782,9 +868,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(a),
             _ => {}
         },
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => { a.place(); a.render(); if let Some(d) = a.dock.as_mut() { d.place(); } a.dock_render(); }
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => { a.place(); a.render(); if let Some(d) = a.dock.as_mut() { d.place(); } a.dock_render(); if let Some(w) = a.widgets.as_mut() { let s = a.s.clone(); w.relayout(&s); } a.widgets_update(true); }
         WM_ENDSESSION => { if let Some(mut d) = a.dock.take() { d.destroy(); } if let Some(orig) = a.s.tb_orig.take() { dock::set_taskbar_state(orig); a.save(); } }
         WM_DESTROY => {
+            if let Some(mut w) = a.widgets.take() { w.destroy(); }
             if let Some(mut d) = a.dock.take() { d.destroy(); }
             if let Some(orig) = a.s.tb_orig.take() { dock::set_taskbar_state(orig); a.save(); }
             let _ = windows::Win32::System::Ole::RevokeDragDrop(h);
@@ -820,6 +907,36 @@ pub unsafe extern "system" fn dock_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM)
         dock::WM_APP_DOCKSCAN => { SetTimer(h, dock::ID_SCAN, 120, None); }
         dock::WM_APP_DOCKDROP => { let p = a.dock.as_ref().unwrap().take_drops(); if !p.is_empty() { a.dock_act(dock::DockAct::PinPaths(p)); } }
         dock::WM_APP_APPBAR => { if w.0 as u32 == ABN_POSCHANGED as u32 { a.dock.as_mut().unwrap().appbar_changed(); a.dock_render(); } }
+        _ => return DefWindowProcW(h, msg, w, l),
+    }
+    LRESULT(0)
+}
+
+pub unsafe extern "system" fn widget_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let a = match app() { Some(a) => a, None => return DefWindowProcW(h, msg, w, l) };
+    if a.widgets.as_ref().map(|x| !x.owns(h)).unwrap_or(true) { return DefWindowProcW(h, msg, w, l); }
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        // stay at the bottom of the stack: above the desktop, under every app window
+        WM_WINDOWPOSCHANGING => {
+            let wp = &mut *(l.0 as *mut WINDOWPOS);
+            wp.hwndInsertAfter = HWND_BOTTOM;
+            wp.flags &= !SWP_NOZORDER;
+            return LRESULT(0);
+        }
+        WM_LBUTTONDOWN => a.widgets.as_mut().unwrap().button_down(h),
+        WM_MOUSEMOVE => { let locked = a.s.widget_lock; a.widgets.as_mut().unwrap().mouse_move(locked); }
+        WM_LBUTTONUP => {
+            let locked = a.s.widget_lock;
+            let r = a.widgets.as_mut().unwrap().button_up(h, l, locked);
+            if let Some((kind, x, y)) = a.widgets.as_mut().unwrap().moved.take() {
+                while a.s.widget_pos.len() < widgets::COUNT { a.s.widget_pos.push(None); }
+                a.s.widget_pos[kind] = Some((x, y));
+                a.save();
+            }
+            if let Some(act) = r { a.widget_act(act); }
+        }
+        WM_RBUTTONUP => a.widget_menu(h),
         _ => return DefWindowProcW(h, msg, w, l),
     }
     LRESULT(0)
@@ -870,7 +987,7 @@ fn main() -> Result<()> {
             d: data::Data::load(), cal_month: (0, 0), cal_sel: (0, 0, 0), clip_scroll: 0.0, shelf_scroll: 0.0,
             icons: std::collections::HashMap::new(), drops: Arc::new(Mutex::new(Vec::new())), phone: phone::Phone::new(), qr: None,
             ignore_clip: 0, flash: None, press: None, dock: None,
-            island_now: (R::new(0.0, 0.0, 0.0, 0.0), 0.0), shapes: Vec::new(),
+            island_now: (R::new(0.0, 0.0, 0.0, 0.0), 0.0), shapes: Vec::new(), widgets: None,
         });
         a.place();
         APP = Some(a);
@@ -882,6 +999,8 @@ fn main() -> Result<()> {
         if a.s.phone { a.phone.start(hwnd, WM_APP_PHONE); }
         a.apply_dock();
         a.apply_glass();
+        a.apply_widgets();
+        SetTimer(hwnd, ID_WIDGETS, 1000, None);
         a.sync_phone();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         a.render();
