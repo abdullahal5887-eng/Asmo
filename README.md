@@ -2,17 +2,17 @@
 
 This repository has two versions of Asmo:
 
-| | Asmo 2.6 (native) — `native/` | Asmo 1.1 (Electron) — root folder |
+| | Asmo 2.7 (native) — `native/` | Asmo 1.1 (Electron) — root folder |
 |---|---|---|
-| Download size | about 480 KB | about 110 MB |
+| Download size | about 500 KB | about 110 MB |
 | Memory | aimed at 15–30 MB | about 150–300 MB |
 | Built with | Rust, Direct2D, DirectWrite, WinRT | Electron (HTML/JS) |
-| Features | Notch (clock, weather, music with synced lyrics, calendar and reminders, focus timer, clipboard history, file shelf, phone transfer, quick settings) and the dock (live window previews, folder stacks, pins, Recycle Bin, keeps maximized windows above it), with a solid or glass look, plus six desktop widgets (date & week, clock, weather, system meters, month calendar, now playing) live wallpaper with your own library, and Windows notifications in the notch | The same notch and dock, with still-image previews |
+| Features | Notch (clock, weather, music with synced lyrics, calendar and reminders, focus timer, clipboard history, file shelf, phone transfer, quick settings) and the dock (live window previews, folder stacks, pins, Recycle Bin, keeps maximized windows above it), with a solid or glass look, plus six desktop widgets (date & week, clock, weather, system meters, month calendar, now playing) live wallpaper with your own library, Windows notifications in the notch, and a phone remote (music, volume, slides, files) you can add to an iPhone or Android Home Screen | The same notch and dock, with still-image previews |
 
 The native version now has everything the Electron version has.
 
-## Asmo 2.6 (native)
-Download `Asmo-2.6.0-win.zip`, put **Asmo.exe** in a folder you'll keep, and double-click it. There's no installer and nothing else to install. Settings shows how much memory Asmo is using.
+## Asmo 2.7 (native)
+Download `Asmo-2.7.0-win.zip`, put **Asmo.exe** in a folder you'll keep, and double-click it. There's no installer and nothing else to install. Settings shows how much memory Asmo is using.
 
 Build it from Linux or Windows with Rust:
 ```

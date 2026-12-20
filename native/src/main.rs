@@ -93,12 +93,14 @@ pub struct Settings {
     pub notif_on: bool,
     pub notif_popup: bool,
     pub notif_private: bool,
+    /// the secret in the phone link; kept so a phone's saved Home Screen app keeps working
+    pub phone_token: String,
 }
 impl Default for Settings {
     fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, phone: true, accent: 0, dock: true, hide_taskbar: true, dock_size: 48, dock_magnify: true, dock_reserve: true, tb_orig: None, glass: false, glass_tint: 1,
         widgets_on: vec![true, true, false, true, false, false], widget_pos: vec![None; 6], widget_style: 0, widget_size: 1, widget_lock: false, widget_seconds: false,
         wall_kind: 0, wall_path: String::new(), wall_fit: 0, wall_sound: false, wall_pause_max: true, wall_pause_battery: true, wall_prev: String::new(),
-        notif_on: true, notif_popup: true, notif_private: false } }
+        notif_on: true, notif_popup: true, notif_private: false, phone_token: String::new() } }
 }
 fn settings_path() -> std::path::PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
@@ -416,6 +418,7 @@ impl App {
             });
         }
         self.update_pill_target();
+        if let Ok(mut v) = self.phone.view.lock() { v.media = self.m.clone(); }
         // the closed pill's music bars run on a slow timer; make sure it is going when music plays
         if !self.is_open() && self.m.playing { self.start_anim(); }
         self.render();
@@ -534,7 +537,7 @@ impl App {
             Act::Toggle(3) => { self.autostart = !self.autostart; sys::set_autostart(self.autostart); }
             Act::Toggle(_) => {
                 self.s.phone = !self.s.phone; self.save();
-                if self.s.phone { self.phone.start(self.hwnd, WM_APP_PHONE); self.refresh_qr(); }
+                if self.s.phone { self.phone.start(self.hwnd, WM_APP_PHONE, self.media_tx.clone()); self.refresh_qr(); }
                 if !self.s.phone || self.phone.running { self.notify("Asmo", if self.s.phone { "Phone transfer is on" } else { "Phone transfer turns off when Asmo restarts" }); }
             }
             Act::CalPrev => { let (y, m) = self.cal_month; self.cal_month = if m == 1 { (y - 1, 12) } else { (y, m - 1) }; }
@@ -875,6 +878,7 @@ impl App {
         if let Ok(mut v) = self.phone.view.lock() {
             v.shelf = self.d.shelf.iter().map(|f| (f.id, f.path.clone(), f.name.clone(), f.size)).collect();
             v.clip = self.d.clipboard.first().map(|c| c.text.clone()).unwrap_or_default();
+            v.media = self.media.lock().map(|g| g.clone()).unwrap_or_default();
         }
     }
     pub fn refresh_qr(&mut self) {
@@ -1188,7 +1192,7 @@ fn main() -> Result<()> {
             vol: None, alert: None, hidden_user: false, hidden_fs: false, last_pill_text: String::new(), view_x: 0.0,
             autostart: sys::autostart(), tray_msg: RegisterWindowMessageW(w!("TaskbarCreated")), mem_mb: 0.0, bars_t: 0.0,
             d: data::Data::load(), cal_month: (0, 0), cal_sel: (0, 0, 0), clip_scroll: 0.0, shelf_scroll: 0.0,
-            icons: std::collections::HashMap::new(), drops: Arc::new(Mutex::new(Vec::new())), phone: phone::Phone::new(), qr: None,
+            icons: std::collections::HashMap::new(), drops: Arc::new(Mutex::new(Vec::new())), phone: phone::Phone::new(String::new()), qr: None,
             ignore_clip: 0, flash: None, press: None, dock: None,
             island_now: (R::new(0.0, 0.0, 0.0, 0.0), 0.0), shapes: Vec::new(), widgets: None,
             wall: None, wall_pause: None, lib: Vec::new(), lib_thumbs: Arc::new(Mutex::new(std::collections::HashMap::new())), lib_bmps: std::collections::HashMap::new(),
@@ -1202,7 +1206,9 @@ fn main() -> Result<()> {
         add_tray(hwnd);
         clip::listen(hwnd);
         dnd::register(hwnd, WM_APP_DROP, a.drops.clone());
-        if a.s.phone { a.phone.start(hwnd, WM_APP_PHONE); }
+        if a.s.phone_token.is_empty() { a.s.phone_token = phone::random_hex(); a.save(); }
+        a.phone.token = a.s.phone_token.clone();
+        if a.s.phone { a.phone.start(hwnd, WM_APP_PHONE, a.media_tx.clone()); }
         a.apply_dock();
         a.apply_glass();
         a.apply_widgets();
