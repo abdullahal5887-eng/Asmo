@@ -68,7 +68,10 @@ impl App {
         let ac = C::rgb(self.accent());
         let mid = R::new(r.x + 14.0, r.y, r.w - 28.0, r.h);
         if let Some((text, _)) = self.alert.clone() {
-            self.g.circle(r.x + 20.0, r.cy(), 4.0, ac);
+            match self.alert_icon.clone().and_then(|k| self.notif_icon(&k)) {
+                Some(b) => self.g.bitmap(&b, R::new(r.x + 10.0, r.cy() - 11.0, 22.0, 22.0), 6.0),
+                None => self.g.circle(r.x + 20.0, r.cy(), 4.0, ac),
+            }
             self.g.text(&text, R::new(mid.x + 16.0, r.y, mid.w - 24.0, r.h), 13.0, 600, TEXT, Align::Center);
         } else if self.timer.running {
             icon(self, "timer", r.x + 12.0, r.cy() - 9.0, 18.0, ac);
@@ -91,18 +94,18 @@ impl App {
         let ac = C::rgb(self.accent());
         // tab rail
         self.g.rect(R::new(p.x + 58.0, p.y + 14.0, 1.0, p.h - 28.0), line());
-        let tabs = [(Tab::Home, "home"), (Tab::Music, "music"), (Tab::Calendar, "calendar"), (Tab::Timer, "timer"), (Tab::Clipboard, "clipboard"), (Tab::Shelf, "folder"), (Tab::Controls, "sliders"), (Tab::Widgets, "widgets"), (Tab::Wallpaper, "wallpaper")];
+        let tabs = [(Tab::Home, "home"), (Tab::Music, "music"), (Tab::Calendar, "calendar"), (Tab::Timer, "timer"), (Tab::Clipboard, "clipboard"), (Tab::Shelf, "folder"), (Tab::Notifications, "notif"), (Tab::Controls, "sliders"), (Tab::Widgets, "widgets"), (Tab::Wallpaper, "wallpaper")];
         for (i, (t, ic)) in tabs.iter().enumerate() {
-            let b = R::new(p.x + 11.0, p.y + 12.0 + i as f32 * 38.0, 36.0, 36.0);
+            let b = R::new(p.x + 12.0, p.y + 10.0 + i as f32 * 35.0, 34.0, 34.0);
             self.rail_button(b, *t, ic, ac);
         }
         if !self.d.shelf.is_empty() {
-            let bx = p.x + 11.0 + 28.0; let by = p.y + 12.0 + 5.0 * 38.0;
+            let bx = p.x + 12.0 + 26.0; let by = p.y + 10.0 + 5.0 * 35.0 - 2.0;
             self.g.rrect(R::new(bx - 2.0, by, 17.0, 15.0), 7.5, TEXT);
             let n = self.d.shelf.len().to_string();
             self.g.text(&n, R::new(bx - 2.0, by, 17.0, 15.0), 9.5, 700, C::rgb(0x111111), Align::Center);
         }
-        let b = R::new(p.x + 11.0, p.bottom() - 50.0, 36.0, 36.0);
+        let b = R::new(p.x + 12.0, p.bottom() - 46.0, 34.0, 34.0);
         self.rail_button(b, Tab::Settings, "gear", ac);
         let v = R::new(p.x + 78.0, p.y + 18.0, p.w - 98.0, p.h - 38.0);
         match self.tab {
@@ -114,6 +117,7 @@ impl App {
             Tab::Shelf => self.view_shelf(v),
             Tab::Widgets => self.view_widgets(v),
             Tab::Wallpaper => self.view_wallpaper(v),
+            Tab::Notifications => self.view_notifs(v),
             Tab::Controls => self.view_controls(v),
             Tab::Settings => self.view_settings(v),
         }
@@ -121,7 +125,7 @@ impl App {
     fn rail_button(&mut self, b: R, t: Tab, ic: &str, ac: C) {
         let on = self.tab == t;
         if on { self.g.rrect(b, 12.0, ac); } else if self.hovered(Act::Tab(t)) { self.g.rrect(b, 12.0, card2()); }
-        icon(self, ic, b.x + 9.0, b.y + 9.0, 18.0, if on { C::rgb(0x111111) } else if self.hovered(Act::Tab(t)) { TEXT } else { MUTED });
+        icon(self, ic, b.x + 8.0, b.y + 8.0, 18.0, if on { C::rgb(0x111111) } else if self.hovered(Act::Tab(t)) { TEXT } else { MUTED });
         self.hit_add(b, Act::Tab(t));
     }
 
@@ -481,7 +485,7 @@ impl App {
             self.g.circle(x, y + 13.0, 13.0, C::rgb(*c));
             self.hit_add(R::new(x - 14.0, y - 1.0, 28.0, 28.0), Act::Accent(i));
         }
-        let about = format!("Asmo 2.5 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
+        let about = format!("Asmo 2.6 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
         self.g.text(&about, R::new(v.x, v.bottom() - 20.0, v.w, 18.0), 12.0, 400, MUTED, Align::Left);
     }
 }
@@ -840,6 +844,88 @@ impl App {
     }
 }
 
+impl App {
+    // ------------------------------------------------------------ Windows notifications
+    fn view_notifs(&mut self, v: R) {
+        let ac = C::rgb(self.accent());
+        self.g.text("NOTIFICATIONS", R::new(v.x, v.y, 300.0, 16.0), 11.0, 600, MUTED, Align::Left);
+        let (access, items) = self.notifs.lock().map(|s| (s.access, s.items.clone())).unwrap_or((crate::notif::Access::Checking, Vec::new()));
+        if self.s.notif_on && !items.is_empty() {
+            let b = R::new(v.right() - 76.0, v.y - 4.0, 76.0, 26.0);
+            self.g.rrect(b, 8.0, if self.hovered(Act::NotifClear) { line() } else { card2() });
+            self.g.text("Clear all", b, 12.0, 500, TEXT, Align::Center);
+            self.hit_add(b, Act::NotifClear);
+        }
+        let list = R::new(v.x, v.y + 28.0, v.w, v.h - 28.0 - 44.0);
+        let msg_box = |me: &mut App, lines: &[&str], buttons: &[(&str, Act)]| {
+            let mut y = list.y + 10.0;
+            for l in lines { me.g.text_wrap(l, R::new(list.x, y, list.w, 40.0), 13.0, 400, TEXT, Align::Left); y += 24.0; }
+            let mut x = list.x;
+            for (label, a) in buttons {
+                let w = me.g.measure(label, 12.5, 600) + 28.0;
+                let b = R::new(x, y + 8.0, w, 32.0);
+                me.g.rrect(b, 9.0, if me.hovered(*a) { ac.a(0.85) } else { ac });
+                me.g.text(label, b, 12.5, 600, C::rgb(0x111111), Align::Center);
+                me.hit_add(b, *a);
+                x += w + 8.0;
+            }
+        };
+        if !self.s.notif_on {
+            msg_box(self, &["Notifications in the notch are off."], &[("Turn on", Act::NotifToggle(0))]);
+        } else {
+            match access {
+                crate::notif::Access::Checking => msg_box(self, &["Asking Windows for access to your notifications…"], &[]),
+                crate::notif::Access::Denied => msg_box(self, &["Windows hasn't given Asmo access to your notifications.", "Open the settings below and allow notification access, then press Try again."], &[("Open notification settings", Act::NotifPrivacy), ("Try again", Act::NotifRetry)]),
+                crate::notif::Access::Unsupported => msg_box(self, &["This version of Windows doesn't let Asmo read notifications.", "Windows 10 (1809 or newer) or Windows 11 is needed."], &[("Try again", Act::NotifRetry)]),
+                crate::notif::Access::Allowed if items.is_empty() => msg_box(self, &["No notifications right now. New ones show up here and pop up in the pill."], &[]),
+                crate::notif::Access::Allowed => {
+                    self.hit_add(list, Act::NotifList);
+                    let rh = 60.0;
+                    self.notif_scroll = self.notif_scroll.clamp(0.0, (items.len() as f32 * (rh + 6.0) - list.h).max(0.0));
+                    let now = crate::media::now_ms();
+                    self.g.clip(list);
+                    for (i, n) in items.iter().enumerate() {
+                        let row = R::new(list.x, list.y + i as f32 * (rh + 6.0) - self.notif_scroll, list.w - 6.0, rh);
+                        if row.bottom() < list.y || row.y > list.bottom() { continue; }
+                        let a = Act::NotifOpen(n.id);
+                        self.g.rrect(row, 12.0, if self.hovered(a) || self.hovered(Act::NotifDel(n.id)) { line() } else { card2() });
+                        let ir = R::new(row.x + 12.0, row.y + 14.0, 32.0, 32.0);
+                        match self.notif_icon(&n.aumid) { Some(b) => self.g.bitmap(&b, ir, 8.0), None => { self.g.rrect(ir, 8.0, card()); icon(self, "notif", ir.x + 7.0, ir.y + 7.0, 18.0, MUTED); } }
+                        let secs = ((now - n.time_ms) / 1000).max(0);
+                        let ago = if secs < 60 { "now".to_string() } else if secs < 3600 { format!("{}m", secs / 60) } else if secs < 86400 { format!("{}h", secs / 3600) } else { format!("{}d", secs / 86400) };
+                        let tx = ir.right() + 12.0;
+                        self.g.text(&n.app, R::new(tx, row.y + 6.0, row.w - 140.0, 16.0), 11.0, 600, MUTED, Align::Left);
+                        self.g.text(&ago, R::new(row.right() - 80.0, row.y + 6.0, 40.0, 16.0), 11.0, 400, MUTED, Align::Right);
+                        self.g.text(&n.title, R::new(tx, row.y + 22.0, row.right() - tx - 44.0, 18.0), 13.0, 600, TEXT, Align::Left);
+                        let body = if self.s.notif_private { "Message hidden".to_string() } else { n.body.clone() };
+                        self.g.text(&body, R::new(tx, row.y + 40.0, row.right() - tx - 44.0, 16.0), 12.0, 400, MUTED, Align::Left);
+                        self.hit_add(clamp_y(row, list), a);
+                        let x = R::new(row.right() - 32.0, row.cy() - 11.0, 22.0, 22.0);
+                        if self.hovered(Act::NotifDel(n.id)) { self.g.rrect(x, 6.0, card()); }
+                        self.g.text("✕", x, 11.0, 400, MUTED, Align::Center);
+                        self.hit_add(clamp_y(x, list), Act::NotifDel(n.id));
+                    }
+                    self.g.unclip();
+                }
+            }
+        }
+        // options
+        let oy = v.bottom() - 30.0;
+        let mut tx = v.x;
+        for (a, label, on) in [(Act::NotifToggle(0), "Show notifications", self.s.notif_on), (Act::NotifToggle(1), "Pop up in the notch", self.s.notif_popup), (Act::NotifToggle(2), "Hide message text", self.s.notif_private)] {
+            let lw = self.g.measure(label, 12.0, 400) + 52.0;
+            let row = R::new(tx, oy, lw, 28.0);
+            if self.hovered(a) { self.g.rrect(row, 8.0, card()); }
+            let sw = R::new(row.x + 4.0, row.cy() - 9.0, 32.0, 18.0);
+            self.g.rrect(sw, 9.0, if on { ac } else { card2() });
+            self.g.circle(if on { sw.right() - 9.0 } else { sw.x + 9.0 }, sw.cy(), 6.0, if on { C::rgb(0x111111) } else { MUTED });
+            self.g.text(label, R::new(row.x + 42.0, row.y, lw - 42.0, row.h), 12.0, 400, TEXT, Align::Left);
+            self.hit_add(row, a);
+            tx += lw + 8.0;
+        }
+    }
+}
+
 fn time_label(h24: bool, h: u32, m: u32) -> String {
     if h24 { format!("{:02}:{:02}", h, m) } else { format!("{}:{:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, m, if h < 12 { "AM" } else { "PM" }) }
 }
@@ -919,6 +1005,7 @@ pub fn icon_g(g: &crate::gfx::Gfx, name: &str, x: f32, y: f32, size: f32, c: C) 
         "bluetooth" => g.poly(&[p(7.0, 7.0), p(17.0, 16.0), p(12.0, 21.0), p(12.0, 3.0), p(17.0, 8.0), p(7.0, 17.0)], c, w),
         "moon" => { let (cx, cy) = p(12.0, 12.0); g.arc(cx, cy, 8.0 * k, 20.0, 290.0, c, w); g.poly(&[p(14.7, 4.5), p(12.5, 8.5), p(13.5, 13.0), p(19.5, 15.0)], c, w); }
         "sun" => { let (cx, cy) = p(12.0, 12.0); g.ring(cx, cy, 4.0 * k, c, w); for i in 0..8 { let t = (i as f32 * 45.0f32).to_radians(); g.poly(&[(cx + t.cos() * 7.0 * k, cy + t.sin() * 7.0 * k), (cx + t.cos() * 9.5 * k, cy + t.sin() * 9.5 * k)], c, w); } }
+        "notif" => { g.poly(&[p(6.0, 16.0), p(6.0, 10.0), p(8.0, 6.0), p(12.0, 4.5), p(16.0, 6.0), p(18.0, 10.0), p(18.0, 16.0), p(20.0, 18.0), p(4.0, 18.0), p(6.0, 16.0)], c, w); g.poly(&[p(10.0, 21.0), p(14.0, 21.0)], c, w); }
         "bell" => { g.poly(&[p(6.0, 16.0), p(6.0, 10.0), p(8.0, 6.0), p(12.0, 4.5), p(16.0, 6.0), p(18.0, 10.0), p(18.0, 16.0), p(20.0, 18.0), p(4.0, 18.0), p(6.0, 16.0)], c, w); g.poly(&[p(10.0, 21.0), p(14.0, 21.0)], c, w); g.poly(&[p(3.0, 3.0), p(21.0, 21.0)], c, w); }
         "screenshot" => {
             for (a1, a2, a3) in [((4.0, 8.0), (4.0, 4.0), (8.0, 4.0)), ((16.0, 4.0), (20.0, 4.0), (20.0, 8.0)), ((20.0, 16.0), (20.0, 20.0), (16.0, 20.0)), ((8.0, 20.0), (4.0, 20.0), (4.0, 16.0))] { g.poly(&[p(a1.0, a1.1), p(a2.0, a2.1), p(a3.0, a3.1)], c, w); }

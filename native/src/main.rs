@@ -7,6 +7,7 @@ mod dock;
 mod gfx;
 mod media;
 mod net;
+mod notif;
 mod phone;
 mod sys;
 mod library;
@@ -46,6 +47,7 @@ const WM_APP_DROP: u32 = WM_APP + 4;
 const WM_APP_PHONE: u32 = WM_APP + 5;
 const ID_WIDGETS: usize = 5;
 const WM_APP_LIBRARY: u32 = WM_APP + 6;
+const WM_APP_NOTIF: u32 = WM_APP + 7;
 const ID_ANIM: usize = 1;
 const ID_TICK: usize = 2;
 const ID_CLOSE: usize = 3;
@@ -88,11 +90,15 @@ pub struct Settings {
     pub wall_pause_battery: bool,
     /// the Windows wallpaper from before a picture was set here
     pub wall_prev: String,
+    pub notif_on: bool,
+    pub notif_popup: bool,
+    pub notif_private: bool,
 }
 impl Default for Settings {
     fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, phone: true, accent: 0, dock: true, hide_taskbar: true, dock_size: 48, dock_magnify: true, dock_reserve: true, tb_orig: None, glass: false, glass_tint: 1,
         widgets_on: vec![true, true, false, true, false, false], widget_pos: vec![None; 6], widget_style: 0, widget_size: 1, widget_lock: false, widget_seconds: false,
-        wall_kind: 0, wall_path: String::new(), wall_fit: 0, wall_sound: false, wall_pause_max: true, wall_pause_battery: true, wall_prev: String::new() } }
+        wall_kind: 0, wall_path: String::new(), wall_fit: 0, wall_sound: false, wall_pause_max: true, wall_pause_battery: true, wall_prev: String::new(),
+        notif_on: true, notif_popup: true, notif_private: false } }
 }
 fn settings_path() -> std::path::PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
@@ -103,7 +109,7 @@ fn load_settings() -> Settings {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tab { Home, Music, Calendar, Timer, Clipboard, Shelf, Controls, Widgets, Wallpaper, Settings }
+pub enum Tab { Home, Music, Calendar, Timer, Clipboard, Shelf, Notifications, Controls, Widgets, Wallpaper, Settings }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -115,6 +121,7 @@ pub enum Act {
     DockToggle(u8), DockSize(u32), Look(bool), Tint(u8),
     WidgetOn(usize), WidgetStyle(u8), WidgetSize(u8), WidgetLock, WidgetSeconds, WidgetReset,
     WallGen(usize), WallLib(usize), WallDel(usize), WallAdd, WallFolder, WallStop, WallFit(u8), WallToggle(u8), WallList,
+    NotifOpen(u32), NotifDel(u32), NotifClear, NotifList, NotifToggle(u8), NotifPrivacy, NotifRetry,
 }
 
 pub struct Timer { pub total: u32, pub left: u32, pub running: bool, pub end_at: Option<Instant>, pub mode: &'static str, pub sessions: u32, pub preset: usize, pub custom: u32 }
@@ -187,6 +194,11 @@ pub struct App {
     pub lib_scroll: f32,
     pub lib_import: Arc<Mutex<Option<usize>>>,
     pub lib_busy: bool,
+    pub notifs: notif::Shared,
+    pub notif_tx: Option<Sender<notif::Cmd>>,
+    pub notif_icons: std::collections::HashMap<String, Option<ID2D1Bitmap>>,
+    pub notif_scroll: f32,
+    pub alert_icon: Option<String>,
 }
 
 static mut APP: Option<Box<App>> = None;
@@ -267,7 +279,7 @@ impl App {
 
     /// The size the closed pill should have right now.
     pub fn pill_size_target(&mut self) -> (f32, f32) {
-        if self.alert.is_some() { (360.0, 40.0) }
+        if self.alert.is_some() { if self.alert_icon.is_some() { (430.0, 40.0) } else { (360.0, 40.0) } }
         else if self.timer.running || self.m.has() { (330.0, 34.0) }
         else { (200.0, 34.0) }
     }
@@ -301,7 +313,7 @@ impl App {
         // full-screen apps and games
         let fs = self.s.hide_fullscreen && sys::foreground_fullscreen(self.hwnd);
         if fs != self.hidden_fs { self.hidden_fs = fs; self.apply_visibility(); }
-        if let Some((_, t)) = &self.alert { if t.elapsed().as_secs() >= 6 { self.alert = None; self.update_pill_target(); } }
+        if let Some((_, t)) = &self.alert { if t.elapsed().as_secs() >= 6 { self.alert = None; self.alert_icon = None; self.update_pill_target(); } }
         self.wallpaper_tick();
         // reminders
         let now = data::now_key();
@@ -470,6 +482,7 @@ impl App {
         match self.hover {
             Some(Act::Lyrics) => { self.lyr_offset -= delta * 40.0; self.lyr_manual_until = Some(Instant::now()); self.render(); }
             Some(Act::ClipList) | Some(Act::ClipCopy(_)) | Some(Act::ClipDel(_)) => { self.clip_scroll = (self.clip_scroll - delta * 60.0).max(0.0); self.render(); }
+            Some(Act::NotifList) | Some(Act::NotifOpen(_)) | Some(Act::NotifDel(_)) => { self.notif_scroll = (self.notif_scroll - delta * 60.0).max(0.0); self.render(); }
             Some(Act::WallList) | Some(Act::WallLib(_)) | Some(Act::WallGen(_)) | Some(Act::WallDel(_)) => { self.lib_scroll = (self.lib_scroll - delta * 60.0).max(0.0); self.render(); }
             Some(Act::ShelfList) | Some(Act::ShelfOpen(_)) | Some(Act::ShelfDel(_)) => { self.shelf_scroll = (self.shelf_scroll - delta * 60.0).max(0.0); self.render(); }
             Some(Act::Volume) | Some(Act::Mute) => { let v = self.vol.map(|v| v.0).unwrap_or(0.5) + delta * 0.02; sys::set_volume(v); self.vol = sys::volume(); self.render(); }
@@ -597,6 +610,25 @@ impl App {
             Act::WallToggle(1) => { self.s.wall_pause_max = !self.s.wall_pause_max; self.save(); }
             Act::WallToggle(_) => { self.s.wall_pause_battery = !self.s.wall_pause_battery; self.save(); }
             Act::WallList => {}
+            Act::NotifOpen(id) => {
+                let aumid = self.notifs.lock().ok().and_then(|s| s.items.iter().find(|n| n.id == id).map(|n| n.aumid.clone())).unwrap_or_default();
+                if !aumid.is_empty() { sys::open(&format!("shell:AppsFolder\\{}", aumid)); }
+            }
+            Act::NotifDel(id) => {
+                if let Ok(mut s) = self.notifs.lock() { s.items.retain(|n| n.id != id); }
+                if let Some(tx) = &self.notif_tx { let _ = tx.send(notif::Cmd::Remove(id)); }
+            }
+            Act::NotifClear => {
+                if let Ok(mut s) = self.notifs.lock() { s.items.clear(); }
+                if let Some(tx) = &self.notif_tx { let _ = tx.send(notif::Cmd::Clear); }
+                self.notif_scroll = 0.0;
+            }
+            Act::NotifList => {}
+            Act::NotifToggle(0) => { self.s.notif_on = !self.s.notif_on; self.save(); self.apply_notifs(); }
+            Act::NotifToggle(1) => { self.s.notif_popup = !self.s.notif_popup; self.save(); }
+            Act::NotifToggle(_) => { self.s.notif_private = !self.s.notif_private; self.save(); }
+            Act::NotifPrivacy => sys::open("ms-settings:privacy-notifications"),
+            Act::NotifRetry => notif::request_access(&self.notifs, self.hwnd.0 as isize, WM_APP_NOTIF),
             Act::WidgetLock => { self.s.widget_lock = !self.s.widget_lock; self.save(); }
             Act::WidgetSeconds => { self.s.widget_seconds = !self.s.widget_seconds; self.save(); self.widgets_update(true); }
             Act::WidgetReset => { self.s.widget_pos = vec![None; widgets::COUNT]; self.save(); if let Some(w) = self.widgets.as_mut() { let s = self.s.clone(); w.relayout(&s); } self.widgets_update(true); }
@@ -619,6 +651,41 @@ impl App {
         }
         self.render();
     }
+    // ------------------------------------------------------------ Windows notifications
+    pub fn apply_notifs(&mut self) {
+        if self.s.notif_on && self.notif_tx.is_none() {
+            notif::request_access(&self.notifs, self.hwnd.0 as isize, WM_APP_NOTIF);
+            let (tx, rx) = channel();
+            notif::spawn(self.notifs.clone(), rx, self.hwnd.0 as isize, WM_APP_NOTIF);
+            self.notif_tx = Some(tx);
+        } else if !self.s.notif_on {
+            self.notif_tx = None; // the watcher stops when its channel closes
+            if let Ok(mut s) = self.notifs.lock() { s.items.clear(); s.fresh.clear(); }
+        }
+    }
+    /// The app's logo for a notification, made into a bitmap once.
+    pub fn notif_icon(&mut self, aumid: &str) -> Option<ID2D1Bitmap> {
+        if let Some(b) = self.notif_icons.get(aumid) { return b.clone(); }
+        let bytes = self.notifs.lock().ok()?.logos.get(aumid).cloned()?;
+        let b = bytes.and_then(|v| self.g.image(&v, 64));
+        self.notif_icons.insert(aumid.to_string(), b.clone());
+        b
+    }
+    fn on_notif(&mut self) {
+        let fresh: Vec<notif::Notif> = self.notifs.lock().map(|mut s| s.fresh.drain(..).collect()).unwrap_or_default();
+        if let Some(n) = fresh.last() {
+            if self.s.notif_popup && !self.hidden_fs && !self.hidden_user {
+                let text = if self.s.notif_private { format!("New message from {}", n.app) }
+                    else if n.body.is_empty() { format!("{}: {}", n.app, n.title) }
+                    else { format!("{}: {} — {}", n.title, n.body, n.app).chars().take(140).collect() };
+                self.alert = Some((text, Instant::now()));
+                self.alert_icon = Some(n.aumid.clone());
+                self.update_pill_target();
+            }
+        }
+        self.render();
+    }
+
     // ------------------------------------------------------------ live wallpaper
     pub fn refresh_library(&mut self) {
         self.lib = library::scan();
@@ -975,6 +1042,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_CLIPBOARDUPDATE => a.on_clipboard(),
         WM_APP_DROP => a.on_drop(),
         WM_APP_PHONE => a.on_phone(),
+        WM_APP_NOTIF => a.on_notif(),
         WM_APP_LIBRARY => {
             a.lib_busy = false;
             let n = a.lib_import.lock().ok().and_then(|mut g| g.take()).unwrap_or(0);
@@ -1125,6 +1193,7 @@ fn main() -> Result<()> {
             island_now: (R::new(0.0, 0.0, 0.0, 0.0), 0.0), shapes: Vec::new(), widgets: None,
             wall: None, wall_pause: None, lib: Vec::new(), lib_thumbs: Arc::new(Mutex::new(std::collections::HashMap::new())), lib_bmps: std::collections::HashMap::new(),
             lib_scroll: 0.0, lib_import: Arc::new(Mutex::new(None)), lib_busy: false,
+            notifs: notif::new_state(), notif_tx: None, notif_icons: std::collections::HashMap::new(), notif_scroll: 0.0, alert_icon: None,
         });
         a.place();
         APP = Some(a);
@@ -1137,6 +1206,7 @@ fn main() -> Result<()> {
         a.apply_dock();
         a.apply_glass();
         a.apply_widgets();
+        a.apply_notifs();
         if a.s.wall_kind == 1 && std::path::Path::new(&a.s.wall_path).exists() || a.s.wall_kind == 2 { let (k, p) = (a.s.wall_kind, a.s.wall_path.clone()); a.start_wallpaper(k, p); }
         SetTimer(hwnd, ID_WIDGETS, 1000, None);
         a.sync_phone();
