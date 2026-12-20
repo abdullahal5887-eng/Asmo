@@ -1,8 +1,12 @@
 // Asmo (native): a dynamic notch for Windows 10 and 11, drawn with Direct2D into a layered window.
 #![windows_subsystem = "windows"]
+mod clip;
+mod data;
+mod dnd;
 mod gfx;
 mod media;
 mod net;
+mod phone;
 mod sys;
 mod ui;
 
@@ -17,7 +21,6 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::*;
@@ -34,6 +37,9 @@ const WM_APP_MEDIA: u32 = WM_APP + 1;
 const WM_APP_REDRAW: u32 = WM_APP + 2;
 const WM_APP_TRAY: u32 = WM_APP + 3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+const WM_APP_DROP: u32 = WM_APP + 4;
+const WM_APP_PHONE: u32 = WM_APP + 5;
 const ID_ANIM: usize = 1;
 const ID_TICK: usize = 2;
 const ID_CLOSE: usize = 3;
@@ -50,10 +56,11 @@ pub struct Settings {
     pub use24h: bool,
     pub lyrics: bool,
     pub hide_fullscreen: bool,
+    pub phone: bool,
     pub accent: usize,
 }
 impl Default for Settings {
-    fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, accent: 0 } }
+    fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, phone: true, accent: 0 } }
 }
 fn settings_path() -> std::path::PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
@@ -64,12 +71,15 @@ fn load_settings() -> Settings {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tab { Home, Music, Timer, Controls, Settings }
+pub enum Tab { Home, Music, Calendar, Timer, Clipboard, Shelf, Controls, Settings }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
     Tab(Tab), Media(u8), Seek, Volume, Mute, Tile(usize), Search, City, Toggle(u8), Accent(usize),
     Preset(usize), TimerStart, TimerReset, TimerMinus, TimerPlus, TimerSet, Lyrics,
+    CalPrev, CalNext, CalDay(u32, u32, u32), RemAdd, RemToggle(u64), RemDel(u64),
+    ClipCopy(u64), ClipDel(u64), ClipClear, ClipList,
+    ShelfOpen(u64), ShelfDel(u64), ShelfClear, ShelfReceived, ShelfList,
 }
 
 pub struct Timer { pub total: u32, pub left: u32, pub running: bool, pub end_at: Option<Instant>, pub mode: &'static str, pub sessions: u32, pub preset: usize, pub custom: u32 }
@@ -117,6 +127,19 @@ pub struct App {
     pub tray_msg: u32,
     pub mem_mb: f32,
     pub bars_t: f32,
+    // stage 2
+    pub d: data::Data,
+    pub cal_month: (u32, u32),
+    pub cal_sel: (u32, u32, u32),
+    pub clip_scroll: f32,
+    pub shelf_scroll: f32,
+    pub icons: std::collections::HashMap<String, Option<ID2D1Bitmap>>,
+    pub drops: Arc<Mutex<Vec<dnd::DropEvent>>>,
+    pub phone: phone::Phone,
+    pub qr: Option<(String, qrcodegen::QrCode)>,
+    pub ignore_clip: u8,
+    pub flash: Option<(u64, Instant)>,
+    pub press: Option<(u64, f32, f32)>,
 }
 
 static mut APP: Option<Box<App>> = None;
@@ -226,6 +249,16 @@ impl App {
         let fs = self.s.hide_fullscreen && sys::foreground_fullscreen(self.hwnd);
         if fs != self.hidden_fs { self.hidden_fs = fs; self.apply_visibility(); }
         if let Some((_, t)) = &self.alert { if t.elapsed().as_secs() >= 6 { self.alert = None; self.update_pill_target(); } }
+        // reminders
+        let now = data::now_key();
+        let mut due = Vec::new();
+        for r in self.d.reminders.iter_mut() { if !r.done && !r.notified && r.when <= now { r.notified = true; due.push(r.text.clone()); } }
+        if !due.is_empty() {
+            self.d.save();
+            for t in &due { self.notify("Reminder", t); }
+            self.alert = Some((due.join(" · "), Instant::now()));
+            self.update_pill_target();
+        }
         // timer
         if self.timer.running {
             if let Some(end) = self.timer.end_at {
@@ -338,6 +371,15 @@ impl App {
         self.mouse = self.to_dip(l);
         if !self.is_open() || self.open_to < 1.0 { self.open(); return; }
         if let Some(d) = self.down { if d == Act::Volume || d == Act::Seek { self.drag(d); return; } }
+        if let Some((id, x0, y0)) = self.press {
+            if (self.mouse.0 - x0).abs() + (self.mouse.1 - y0).abs() > 6.0 {
+                self.press = None; self.down = None;
+                if let Some(f) = self.d.shelf.iter().find(|f| f.id == id) { let p = f.path.clone(); dnd::drag_out(&p); }
+                self.tracking = false;
+                unsafe { SetTimer(self.hwnd, ID_CLOSE, 1500, None); }
+                return;
+            }
+        }
         let h = self.hit(self.mouse.0, self.mouse.1);
         if h != self.hover { self.hover = h; self.render(); }
     }
@@ -356,10 +398,12 @@ impl App {
         self.mouse = self.to_dip(l);
         self.down = self.hit(self.mouse.0, self.mouse.1);
         if let Some(a @ (Act::Volume | Act::Seek)) = self.down { unsafe { SetCapture(self.hwnd); } self.drag(a); }
+        self.press = match self.down { Some(Act::ShelfOpen(id)) => Some((id, self.mouse.0, self.mouse.1)), _ => None };
     }
     fn button_up(&mut self, l: LPARAM) {
         self.mouse = self.to_dip(l);
         let d = self.down.take();
+        self.press = None;
         unsafe { let _ = ReleaseCapture(); }
         if d == Some(Act::Seek) { let p = self.media.lock().map(|g| g.position).unwrap_or(0.0); self.media_cmd(Cmd::Seek(p)); return; }
         if d == Some(Act::Volume) { return; }
@@ -370,6 +414,8 @@ impl App {
         let delta = ((w.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
         match self.hover {
             Some(Act::Lyrics) => { self.lyr_offset -= delta * 40.0; self.lyr_manual_until = Some(Instant::now()); self.render(); }
+            Some(Act::ClipList) | Some(Act::ClipCopy(_)) | Some(Act::ClipDel(_)) => { self.clip_scroll = (self.clip_scroll - delta * 60.0).max(0.0); self.render(); }
+            Some(Act::ShelfList) | Some(Act::ShelfOpen(_)) | Some(Act::ShelfDel(_)) => { self.shelf_scroll = (self.shelf_scroll - delta * 60.0).max(0.0); self.render(); }
             Some(Act::Volume) | Some(Act::Mute) => { let v = self.vol.map(|v| v.0).unwrap_or(0.5) + delta * 0.02; sys::set_volume(v); self.vol = sys::volume(); self.render(); }
             _ => {}
         }
@@ -381,6 +427,8 @@ impl App {
                 self.tab = t;
                 if t == Tab::Controls { self.vol = sys::volume(); }
                 if t == Tab::Settings { self.mem_mb = mem_mb(); }
+                if t == Tab::Shelf { self.refresh_qr(); }
+                if t == Tab::Calendar && self.cal_sel.0 == 0 { let (y, m, d, _, _) = data::now(); self.cal_sel = (y, m, d); self.cal_month = (y, m); }
                 self.lyr_manual_until = None;
             }
             Act::Media(0) => self.media_cmd(Cmd::Prev),
@@ -409,7 +457,45 @@ impl App {
             Act::Toggle(0) => { self.s.use24h = !self.s.use24h; self.save(); }
             Act::Toggle(1) => { self.s.lyrics = !self.s.lyrics; self.save(); self.lyr_key.clear(); self.on_media(); }
             Act::Toggle(2) => { self.s.hide_fullscreen = !self.s.hide_fullscreen; self.save(); }
-            Act::Toggle(_) => { self.autostart = !self.autostart; sys::set_autostart(self.autostart); }
+            Act::Toggle(3) => { self.autostart = !self.autostart; sys::set_autostart(self.autostart); }
+            Act::Toggle(_) => {
+                self.s.phone = !self.s.phone; self.save();
+                if self.s.phone { self.phone.start(self.hwnd, WM_APP_PHONE); self.refresh_qr(); }
+                if !self.s.phone || self.phone.running { self.notify("Asmo", if self.s.phone { "Phone transfer is on" } else { "Phone transfer turns off when Asmo restarts" }); }
+            }
+            Act::CalPrev => { let (y, m) = self.cal_month; self.cal_month = if m == 1 { (y - 1, 12) } else { (y, m - 1) }; }
+            Act::CalNext => { let (y, m) = self.cal_month; self.cal_month = if m == 12 { (y + 1, 1) } else { (y, m + 1) }; }
+            Act::CalDay(y, m, d) => { self.cal_sel = (y, m, d); self.cal_month = (y, m); }
+            Act::RemAdd => {
+                let (y, m, d) = self.cal_sel;
+                self.close();
+                let label = format!("Reminder for {}/{}: type a time and text, e.g. 14:30 Call Rahim", d, m);
+                if let Some(t) = sys::prompt("Asmo", &label, "", self.scale) {
+                    let (time, text) = data::parse_reminder(&t);
+                    let (h, mi) = time.unwrap_or_else(|| { let (_, _, _, h, _) = data::now(); ((h + 1).min(23), 0) });
+                    let id = self.d.id();
+                    let when = data::key(y, m, d, h, mi);
+                    self.d.reminders.push(data::Reminder { id, text: text.chars().take(200).collect(), when, done: false, notified: when < data::now_key() });
+                    self.d.reminders.sort_by_key(|r| r.when);
+                    self.d.save();
+                }
+            }
+            Act::RemToggle(id) => { if let Some(r) = self.d.reminders.iter_mut().find(|r| r.id == id) { r.done = !r.done; } self.d.save(); }
+            Act::RemDel(id) => { self.d.reminders.retain(|r| r.id != id); self.d.save(); }
+            Act::ClipCopy(id) => {
+                if let Some(c) = self.d.clipboard.iter().find(|c| c.id == id) {
+                    let t = c.text.clone();
+                    self.ignore_clip = 1;
+                    if clip::write(self.hwnd, &t) { self.flash = Some((id, Instant::now())); } else { self.ignore_clip = 0; }
+                }
+            }
+            Act::ClipDel(id) => { self.d.clipboard.retain(|c| c.id != id); self.d.save(); self.sync_phone(); }
+            Act::ClipClear => { self.d.clipboard.clear(); self.clip_scroll = 0.0; self.d.save(); self.sync_phone(); }
+            Act::ShelfOpen(id) => { if let Some(f) = self.d.shelf.iter().find(|f| f.id == id) { let p = f.path.clone(); sys::open(&p); } }
+            Act::ShelfDel(id) => { self.d.shelf.retain(|f| f.id != id); self.d.save(); self.sync_phone(); }
+            Act::ShelfClear => { self.d.shelf.clear(); self.shelf_scroll = 0.0; self.d.save(); self.sync_phone(); }
+            Act::ShelfReceived => { let dir = phone::received_dir(); let _ = std::fs::create_dir_all(&dir); sys::open(&dir.display().to_string()); }
+            Act::ClipList | Act::ShelfList => {}
             Act::Accent(i) => { self.s.accent = i; self.save(); }
             Act::Preset(i) => {
                 let (m, mode) = [(25, "Focus"), (50, "Focus"), (5, "Break"), (15, "Break")][i.min(3)];
@@ -426,6 +512,67 @@ impl App {
             Act::TimerReset => { let (t, m) = (self.timer.total, self.timer.mode); self.set_timer(t, m); }
             Act::Seek | Act::Volume | Act::Lyrics => {}
         }
+        self.render();
+    }
+    pub fn sync_phone(&self) {
+        if let Ok(mut v) = self.phone.view.lock() {
+            v.shelf = self.d.shelf.iter().map(|f| (f.id, f.path.clone(), f.name.clone(), f.size)).collect();
+            v.clip = self.d.clipboard.first().map(|c| c.text.clone()).unwrap_or_default();
+        }
+    }
+    pub fn refresh_qr(&mut self) {
+        if !self.phone.running { self.qr = None; return; }
+        let url = self.phone.url();
+        if self.qr.as_ref().map(|q| q.0 != url).unwrap_or(true) {
+            self.qr = qrcodegen::QrCode::encode_text(&url, qrcodegen::QrCodeEcc::Medium).ok().map(|q| (url, q));
+        }
+    }
+    /// The shell icon for a file, cached as a bitmap.
+    pub fn file_bitmap(&mut self, path: &str) -> Option<ID2D1Bitmap> {
+        if let Some(b) = self.icons.get(path) { return b.clone(); }
+        let b = sys::file_icon(path).and_then(|h| { let b = self.g.icon_bitmap(h); sys::destroy_icon(h); b });
+        if self.icons.len() > 200 { self.icons.clear(); }
+        self.icons.insert(path.to_string(), b.clone());
+        b
+    }
+    fn on_clipboard(&mut self) {
+        if self.ignore_clip > 0 { self.ignore_clip = 0; return; }
+        if let Some(t) = clip::read(self.hwnd) {
+            if self.d.add_clip(t) { self.d.save(); self.sync_phone(); if self.is_open() && self.tab == Tab::Clipboard { self.render(); } }
+        }
+    }
+    fn on_drop(&mut self) {
+        let evs: Vec<dnd::DropEvent> = self.drops.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+        let mut added = false;
+        for e in evs {
+            match e {
+                dnd::DropEvent::Enter => { self.tab = Tab::Shelf; self.refresh_qr(); self.open(); }
+                dnd::DropEvent::Leave => {}
+                dnd::DropEvent::Drop(paths) => { for p in paths { added |= self.d.add_shelf(&p); } }
+            }
+        }
+        if added { self.d.save(); self.sync_phone(); }
+        self.tracking = false;
+        unsafe { SetTimer(self.hwnd, ID_CLOSE, 2500, None); }
+        self.render();
+    }
+    fn on_phone(&mut self) {
+        let evs: Vec<phone::PhoneEvent> = self.phone.events.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+        for e in evs {
+            match e {
+                phone::PhoneEvent::Text(t) => {
+                    if clip::write(self.hwnd, &t) { self.notify("Text from phone", "Copied to your clipboard"); self.alert = Some(("Text from phone copied".into(), Instant::now())); }
+                }
+                phone::PhoneEvent::Files(paths) => {
+                    for p in &paths { self.d.add_shelf(p); }
+                    self.d.save(); self.sync_phone();
+                    let msg = format!("{} file{} from phone, saved in Downloads\\Asmo", paths.len(), if paths.len() == 1 { "" } else { "s" });
+                    self.notify("Asmo", &msg);
+                    self.alert = Some((format!("{} file{} from phone", paths.len(), if paths.len() == 1 { "" } else { "s" }), Instant::now()));
+                }
+            }
+        }
+        self.update_pill_target();
         self.render();
     }
     fn set_timer(&mut self, secs: u32, mode: &'static str) {
@@ -515,6 +662,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_MOUSELEAVE => { a.tracking = false; if a.down.is_none() { SetTimer(h, ID_CLOSE, 350, None); } if a.hover.take().is_some() { a.render(); } }
         WM_LBUTTONDOWN => a.button_down(l),
         WM_LBUTTONUP => a.button_up(l),
+        WM_RBUTTONUP => {
+            let (x, y) = a.to_dip(l);
+            if let Some(Act::ShelfOpen(id)) = a.hit(x, y) {
+                if let Some(f) = a.d.shelf.iter().find(|f| f.id == id) { let p = f.path.clone(); sys::reveal(&p); }
+            }
+        }
         WM_MOUSEWHEEL => a.wheel(w),
         WM_TIMER => match w.0 {
             ID_ANIM => a.anim_step(),
@@ -525,6 +678,9 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         },
         WM_APP_MEDIA => a.on_media(),
         WM_APP_REDRAW => a.render(),
+        WM_CLIPBOARDUPDATE => a.on_clipboard(),
+        WM_APP_DROP => a.on_drop(),
+        WM_APP_PHONE => a.on_phone(),
         WM_APP_TRAY => match (l.0 & 0xffff) as u32 {
             WM_LBUTTONUP => { a.hidden_user = !a.hidden_user; a.apply_visibility(); }
             WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(a),
@@ -532,6 +688,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         },
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => { a.place(); a.render(); }
         WM_DESTROY => {
+            let _ = windows::Win32::System::Ole::RevokeDragDrop(h);
             let nid = tray_data(h);
             let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             PostQuitMessage(0);
@@ -547,7 +704,7 @@ fn main() -> Result<()> {
         let _single = CreateMutexW(None, true, w!("Local\\AsmoNativeSingleInstance"));
         if GetLastError() == ERROR_ALREADY_EXISTS { return Ok(()); }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
 
         let inst = GetModuleHandleW(None)?;
         let cls = w!("AsmoNotch");
@@ -568,12 +725,19 @@ fn main() -> Result<()> {
             timer: Timer { total: 1500, left: 1500, running: false, end_at: None, mode: "Focus", sessions: 0, preset: 0, custom: 30 },
             vol: None, alert: None, hidden_user: false, hidden_fs: false, last_pill_text: String::new(), view_x: 0.0,
             autostart: sys::autostart(), tray_msg: RegisterWindowMessageW(w!("TaskbarCreated")), mem_mb: 0.0, bars_t: 0.0,
+            d: data::Data::load(), cal_month: (0, 0), cal_sel: (0, 0, 0), clip_scroll: 0.0, shelf_scroll: 0.0,
+            icons: std::collections::HashMap::new(), drops: Arc::new(Mutex::new(Vec::new())), phone: phone::Phone::new(), qr: None,
+            ignore_clip: 0, flash: None, press: None,
         });
         a.place();
         APP = Some(a);
         let a = app().unwrap();
         media::spawn(media, rx, hwnd.0 as isize, WM_APP_MEDIA);
         add_tray(hwnd);
+        clip::listen(hwnd);
+        dnd::register(hwnd, WM_APP_DROP, a.drops.clone());
+        if a.s.phone { a.phone.start(hwnd, WM_APP_PHONE); }
+        a.sync_phone();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         a.render();
         a.fetch_weather();
@@ -587,7 +751,7 @@ fn main() -> Result<()> {
         }
         #[allow(static_mut_refs)]
         { APP = None; }
-        CoUninitialize();
+        windows::Win32::System::Ole::OleUninitialize();
     }
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! Everything Asmo draws: the closed pill and the open panel's tabs.
 use crate::gfx::{Align, C, R};
 use crate::net::{weather_label, Lyrics};
+use crate::data::{self, fmt_size};
 use crate::{clock_text, fmt_dur, Act, App, Tab, ACCENTS, PANEL_H, PANEL_W, WIN_W};
 use std::time::Instant;
 
@@ -76,10 +77,16 @@ impl App {
         let ac = C::rgb(self.accent());
         // tab rail
         self.g.rect(R::new(p.x + 58.0, p.y + 14.0, 1.0, p.h - 28.0), LINE);
-        let tabs = [(Tab::Home, "home"), (Tab::Music, "music"), (Tab::Timer, "timer"), (Tab::Controls, "sliders")];
+        let tabs = [(Tab::Home, "home"), (Tab::Music, "music"), (Tab::Calendar, "calendar"), (Tab::Timer, "timer"), (Tab::Clipboard, "clipboard"), (Tab::Shelf, "folder"), (Tab::Controls, "sliders")];
         for (i, (t, ic)) in tabs.iter().enumerate() {
             let b = R::new(p.x + 9.0, p.y + 16.0 + i as f32 * 44.0, 40.0, 40.0);
             self.rail_button(b, *t, ic, ac);
+        }
+        if !self.d.shelf.is_empty() {
+            let bx = p.x + 9.0 + 32.0; let by = p.y + 16.0 + 5.0 * 44.0 + 2.0;
+            self.g.rrect(R::new(bx - 2.0, by, 17.0, 15.0), 7.5, TEXT);
+            let n = self.d.shelf.len().to_string();
+            self.g.text(&n, R::new(bx - 2.0, by, 17.0, 15.0), 9.5, 700, C::rgb(0x111111), Align::Center);
         }
         let b = R::new(p.x + 9.0, p.bottom() - 54.0, 40.0, 40.0);
         self.rail_button(b, Tab::Settings, "gear", ac);
@@ -88,6 +95,9 @@ impl App {
             Tab::Home => self.view_home(v),
             Tab::Music => self.view_music(v),
             Tab::Timer => self.view_timer(v),
+            Tab::Calendar => self.view_calendar(v),
+            Tab::Clipboard => self.view_clipboard(v),
+            Tab::Shelf => self.view_shelf(v),
             Tab::Controls => self.view_controls(v),
             Tab::Settings => self.view_settings(v),
         }
@@ -122,6 +132,13 @@ impl App {
         let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
         let date = format!("{}, {} {}", DAYS[st.wDayOfWeek as usize % 7], MONTHS[(st.wMonth as usize + 11) % 12], st.wDay);
         self.g.text(&date, R::new(clock.x + 16.0, clock.y + 80.0, clock.w - 32.0, 20.0), 13.0, 400, MUTED, Align::Left);
+        let nowk = data::now_key();
+        if let Some(r) = self.d.reminders.iter().find(|r| !r.done && r.when + 1 >= nowk) {
+            let (_, _, d, h, mi) = data::unkey(r.when);
+            let day = if data::day_of(r.when) == data::day_of(nowk) { String::new() } else { format!("{} · ", d) };
+            let t = format!("Next: {}{} {}", day, time_label(self.s.use24h, h, mi), r.text);
+            self.g.text(&t, R::new(clock.x + 16.0, clock.y + 100.0, clock.w - 32.0, 18.0), 12.0, 600, C::rgb(self.accent()), Align::Left);
+        }
         let sb = R::new(clock.x + 16.0, clock.bottom() - 50.0, clock.w - 32.0, 34.0);
         self.g.rrect(sb, 10.0, if self.hovered(Act::Search) { LINE } else { CARD2 });
         icon(self, "search", sb.x + 10.0, sb.y + 9.0, 16.0, MUTED);
@@ -375,7 +392,7 @@ impl App {
         self.g.text("Change…", b, 12.5, 500, TEXT, Align::Center);
         self.hit_add(b, Act::City);
         y += 40.0;
-        let toggles = [(0u8, "24-hour clock", self.s.use24h), (1, "Show lyrics (from lrclib.net)", self.s.lyrics), (2, "Hide while a full-screen app or game is open", self.s.hide_fullscreen), (3, "Start with Windows", self.autostart)];
+        let toggles = [(0u8, "24-hour clock", self.s.use24h), (1, "Show lyrics (from lrclib.net)", self.s.lyrics), (2, "Hide while a full-screen app or game is open", self.s.hide_fullscreen), (3, "Start with Windows", self.autostart), (4, "Phone transfer over Wi-Fi", self.s.phone)];
         for (id, label, on) in toggles {
             let row = R::new(v.x, y, 470.0, 30.0);
             let a = Act::Toggle(id);
@@ -385,9 +402,9 @@ impl App {
             self.g.circle(if on { sw.right() - 10.0 } else { sw.x + 10.0 }, sw.cy(), 7.0, if on { C::rgb(0x111111) } else { MUTED });
             self.g.text(label, R::new(row.x + 48.0, row.y, row.w - 48.0, row.h), 13.0, 400, TEXT, Align::Left);
             self.hit_add(row, a);
-            y += 36.0;
+            y += 34.0;
         }
-        y += 6.0;
+        y += 4.0;
         self.g.text("Accent colour", R::new(v.x, y, 200.0, 20.0), 13.0, 400, TEXT, Align::Left);
         y += 28.0;
         for (i, c) in ACCENTS.iter().enumerate() {
@@ -396,9 +413,208 @@ impl App {
             self.g.circle(x, y + 13.0, 13.0, C::rgb(*c));
             self.hit_add(R::new(x - 14.0, y - 1.0, 28.0, 28.0), Act::Accent(i));
         }
-        let about = format!("Asmo 2.0 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
+        let about = format!("Asmo 2.1 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
         self.g.text(&about, R::new(v.x, v.bottom() - 20.0, v.w, 18.0), 12.0, 400, MUTED, Align::Left);
     }
+}
+
+impl App {
+    // ------------------------------------------------------------ calendar
+    fn view_calendar(&mut self, v: R) {
+        let ac = C::rgb(self.accent());
+        if self.cal_sel.0 == 0 { let (y, m, d, _, _) = data::now(); self.cal_sel = (y, m, d); self.cal_month = (y, m); }
+        let (cy, cm) = self.cal_month;
+        let cal = R::new(v.x, v.y, 280.0, v.h);
+        let prev = R::new(cal.x, cal.y, 30.0, 30.0);
+        let next = R::new(cal.right() - 30.0, cal.y, 30.0, 30.0);
+        for (b, a, t) in [(prev, Act::CalPrev, "‹"), (next, Act::CalNext, "›")] {
+            self.g.rrect(b, 9.0, if self.hovered(a) { LINE } else { CARD2 });
+            self.g.text(t, R::new(b.x, b.y - 2.0, b.w, b.h), 20.0, 400, TEXT, Align::Center);
+            self.hit_add(b, a);
+        }
+        self.g.text(&format!("{} {}", MONTHS[(cm as usize + 11) % 12], cy), R::new(cal.x + 34.0, cal.y, cal.w - 68.0, 30.0), 14.0, 600, TEXT, Align::Center);
+        let cw = cal.w / 7.0;
+        for (i, d) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
+            self.g.text(d, R::new(cal.x + i as f32 * cw, cal.y + 40.0, cw, 18.0), 11.0, 400, MUTED, Align::Center);
+        }
+        let (ty, tm, td, _, _) = data::now();
+        let first_wd = (data::weekday(cy, cm, 1) + 6) % 7; // Monday first
+        let (sy, sm, sd) = data::add_days(cy, cm, 1, -(first_wd as i32));
+        let with_rem: std::collections::HashSet<u64> = self.d.reminders.iter().map(|r| data::day_of(r.when)).collect();
+        for i in 0..42 {
+            let (y, m, d) = data::add_days(sy, sm, sd, i);
+            let b = R::new(cal.x + (i % 7) as f32 * cw + 2.0, cal.y + 62.0 + (i / 7) as f32 * 38.0, cw - 4.0, 34.0);
+            let sel = (y, m, d) == self.cal_sel;
+            let today = (y, m, d) == (ty, tm, td);
+            let a = Act::CalDay(y, m, d);
+            if sel { self.g.rrect(b, 10.0, ac); } else if self.hovered(a) { self.g.rrect(b, 10.0, CARD2); }
+            let col = if sel { C::rgb(0x111111) } else if today { ac } else if m != cm { DIM } else { TEXT };
+            self.g.text(&d.to_string(), b, 13.0, if sel || today { 700 } else { 400 }, col, Align::Center);
+            if with_rem.contains(&(data::key(y, m, d, 0, 0) / 10_000)) { self.g.circle(b.cx(), b.bottom() - 5.0, 2.0, col.a(0.8)); }
+            self.hit_add(b, a);
+        }
+        // the chosen day
+        let day = R::new(cal.right() + 18.0, v.y, v.right() - cal.right() - 18.0, v.h);
+        let (y, m, d) = self.cal_sel;
+        let title = if (y, m, d) == (ty, tm, td) { "TODAY".to_string() } else { format!("{} {} {}", DAYS[data::weekday(y, m, d) as usize].to_uppercase(), d, MONTHS[(m as usize + 11) % 12].to_uppercase()) };
+        self.g.text(&title, R::new(day.x, day.y, day.w, 18.0), 11.0, 600, MUTED, Align::Left);
+        let items: Vec<data::Reminder> = self.d.reminders.iter().filter(|r| data::day_of(r.when) == data::key(y, m, d, 0, 0) / 10_000).cloned().collect();
+        let mut ry = day.y + 28.0;
+        if items.is_empty() { self.g.text("No reminders on this day.", R::new(day.x, ry, day.w, 20.0), 13.0, 400, MUTED, Align::Left); }
+        for r in items.iter().take(7) {
+            let row = R::new(day.x, ry, day.w, 38.0);
+            self.g.rrect(row, 12.0, CARD2);
+            let tick = R::new(row.x + 8.0, row.y + 9.0, 20.0, 20.0);
+            if r.done { self.g.circle(tick.cx(), tick.cy(), 9.0, ac); } else { self.g.ring(tick.cx(), tick.cy(), 8.0, MUTED, 2.0); }
+            self.hit_add(tick, Act::RemToggle(r.id));
+            let (_, _, _, h, mi) = data::unkey(r.when);
+            let tl = time_label(self.s.use24h, h, mi);
+            self.g.text(&tl, R::new(row.x + 36.0, row.y, 70.0, row.h), 13.0, 600, ac, Align::Left);
+            self.g.text(&r.text, R::new(row.x + 106.0, row.y, row.w - 140.0, row.h), 13.0, 400, if r.done { MUTED } else { TEXT }, Align::Left);
+            let x = R::new(row.right() - 30.0, row.y + 8.0, 22.0, 22.0);
+            if self.hovered(Act::RemDel(r.id)) { self.g.rrect(x, 6.0, LINE); }
+            self.g.text("✕", x, 11.0, 400, MUTED, Align::Center);
+            self.hit_add(x, Act::RemDel(r.id));
+            ry += 44.0;
+        }
+        let add = R::new(day.x, day.bottom() - 40.0, day.w, 40.0);
+        self.g.rrect(add, 12.0, if self.hovered(Act::RemAdd) { C::rgb(self.accent()).a(0.85) } else { ac });
+        self.g.text("+  Add a reminder", add, 14.0, 600, C::rgb(0x111111), Align::Center);
+        self.hit_add(add, Act::RemAdd);
+    }
+
+    // ------------------------------------------------------------ clipboard history
+    fn view_clipboard(&mut self, v: R) {
+        self.g.text("CLIPBOARD HISTORY", R::new(v.x, v.y, 300.0, 24.0), 11.0, 600, MUTED, Align::Left);
+        let clear = R::new(v.right() - 64.0, v.y - 2.0, 64.0, 26.0);
+        self.g.rrect(clear, 8.0, if self.hovered(Act::ClipClear) { LINE } else { CARD2 });
+        self.g.text("Clear", clear, 12.0, 500, TEXT, Align::Center);
+        self.hit_add(clear, Act::ClipClear);
+        let list = R::new(v.x, v.y + 34.0, v.w, v.h - 34.0);
+        self.hit_add(list, Act::ClipList);
+        if self.d.clipboard.is_empty() {
+            self.g.text("Copy some text and it shows up here. Click an item to copy it again.", R::new(list.x, list.y + 6.0, list.w, 20.0), 13.0, 400, MUTED, Align::Left);
+            return;
+        }
+        let rh = 56.0;
+        let max = (self.d.clipboard.len() as f32 * (rh + 6.0) - list.h).max(0.0);
+        self.clip_scroll = self.clip_scroll.min(max);
+        let flash = self.flash.and_then(|(id, t)| if t.elapsed().as_millis() < 700 { Some(id) } else { None });
+        let now = crate::media::now_ms();
+        self.g.clip(list);
+        let clips = self.d.clipboard.clone();
+        for (i, c) in clips.iter().enumerate() {
+            let row = R::new(list.x, list.y + i as f32 * (rh + 6.0) - self.clip_scroll, list.w - 6.0, rh);
+            if row.bottom() < list.y || row.y > list.bottom() { continue; }
+            let a = Act::ClipCopy(c.id);
+            let vis = clamp_y(row, list);
+            self.g.rrect(row, 12.0, if self.hovered(a) { LINE } else { CARD2 });
+            if flash == Some(c.id) { self.g.rrect_line(row.inset(1.0), 11.0, C::rgb(self.accent()), 2.0); }
+            let one: String = c.text.chars().take(400).map(|ch| if ch == '\n' || ch == '\r' || ch == '\t' { ' ' } else { ch }).collect();
+            self.g.clip(R::new(row.x + 12.0, row.y + 6.0, row.w - 90.0, rh - 12.0));
+            self.g.text_wrap(&one, R::new(row.x + 12.0, row.y + 7.0, row.w - 90.0, rh - 12.0), 12.5, 400, TEXT, Align::Left);
+            self.g.unclip();
+            let secs = ((now - c.time) / 1000).max(0);
+            let ago = if secs < 60 { "now".to_string() } else if secs < 3600 { format!("{}m", secs / 60) } else if secs < 86400 { format!("{}h", secs / 3600) } else { format!("{}d", secs / 86400) };
+            self.g.text(&ago, R::new(row.right() - 74.0, row.y, 36.0, rh), 11.0, 400, MUTED, Align::Right);
+            self.hit_add(vis, a);
+            let x = R::new(row.right() - 32.0, row.y + 17.0, 22.0, 22.0);
+            if self.hovered(Act::ClipDel(c.id)) { self.g.rrect(x, 6.0, CARD); }
+            self.g.text("✕", x, 11.0, 400, MUTED, Align::Center);
+            self.hit_add(clamp_y(x, list), Act::ClipDel(c.id));
+        }
+        self.g.unclip();
+    }
+
+    // ------------------------------------------------------------ shelf + phone
+    fn view_shelf(&mut self, v: R) {
+        let ac = C::rgb(self.accent());
+        if self.s.phone && self.phone.running && self.qr.is_none() { self.refresh_qr(); }
+        let pw = 210.0;
+        let main = R::new(v.x, v.y, v.w - pw - 14.0, v.h);
+        self.g.text("SHELF", R::new(main.x, main.y, 120.0, 24.0), 11.0, 600, MUTED, Align::Left);
+        let clear = R::new(main.right() - 60.0, main.y - 2.0, 60.0, 26.0);
+        self.g.rrect(clear, 8.0, if self.hovered(Act::ShelfClear) { LINE } else { CARD2 });
+        self.g.text("Clear", clear, 12.0, 500, TEXT, Align::Center);
+        self.hit_add(clear, Act::ShelfClear);
+        let area = R::new(main.x, main.y + 34.0, main.w, main.h - 34.0);
+        self.g.rrect_line(area.inset(1.0), 16.0, LINE, 2.0);
+        self.hit_add(area, Act::ShelfList);
+        if self.d.shelf.is_empty() {
+            self.g.text("Drag files onto Asmo to keep them handy.", R::new(area.x, area.cy() - 20.0, area.w, 20.0), 13.0, 400, MUTED, Align::Center);
+            self.g.text("Drag them back out to any app.", R::new(area.x, area.cy(), area.w, 20.0), 13.0, 400, MUTED, Align::Center);
+        } else {
+            let inner = area.inset(10.0);
+            let cols = ((inner.w + 8.0) / 100.0).floor().max(1.0) as usize;
+            let tw = (inner.w - (cols as f32 - 1.0) * 8.0) / cols as f32;
+            let th = 92.0;
+            let rows = (self.d.shelf.len() + cols - 1) / cols;
+            let max = (rows as f32 * (th + 8.0) - inner.h).max(0.0);
+            self.shelf_scroll = self.shelf_scroll.min(max);
+            self.g.clip(inner);
+            let items = self.d.shelf.clone();
+            for (i, f) in items.iter().enumerate() {
+                let t = R::new(inner.x + (i % cols) as f32 * (tw + 8.0), inner.y + (i / cols) as f32 * (th + 8.0) - self.shelf_scroll, tw, th);
+                if t.bottom() < inner.y || t.y > inner.bottom() { continue; }
+                let a = Act::ShelfOpen(f.id);
+                self.g.rrect(t, 12.0, if self.hovered(a) || self.hovered(Act::ShelfDel(f.id)) { LINE } else { CARD2 });
+                match self.file_bitmap(&f.path) {
+                    Some(b) => self.g.bitmap(&b, R::new(t.cx() - 16.0, t.y + 12.0, 32.0, 32.0), 0.0),
+                    None => icon(self, "folder", t.cx() - 14.0, t.y + 14.0, 28.0, MUTED),
+                }
+                self.g.text(&f.name, R::new(t.x + 6.0, t.y + 50.0, t.w - 12.0, 18.0), 11.5, 500, TEXT, Align::Center);
+                let sub = if f.dir { "Folder".to_string() } else { f.size.map(fmt_size).unwrap_or_default() };
+                self.g.text(&sub, R::new(t.x + 6.0, t.y + 68.0, t.w - 12.0, 14.0), 10.5, 400, MUTED, Align::Center);
+                self.hit_add(clamp_y(t, inner), a);
+                if self.hovered(a) || self.hovered(Act::ShelfDel(f.id)) {
+                    let x = R::new(t.right() - 24.0, t.y + 4.0, 20.0, 20.0);
+                    self.g.circle(x.cx(), x.cy(), 10.0, if self.hovered(Act::ShelfDel(f.id)) { C::rgb(0xe5484d) } else { CARD });
+                    self.g.text("✕", x, 10.0, 600, TEXT, Align::Center);
+                    self.hit_add(clamp_y(x, inner), Act::ShelfDel(f.id));
+                }
+            }
+            self.g.unclip();
+            self.g.text("Click to open · drag out to use it in another app", R::new(area.x, area.bottom() + 2.0, area.w, 0.0), 10.0, 400, MUTED, Align::Center);
+        }
+        // phone
+        let pc = R::new(v.right() - pw, v.y, pw, v.h);
+        self.g.rrect(pc, 18.0, CARD);
+        self.g.text("PHONE", R::new(pc.x + 14.0, pc.y + 12.0, 100.0, 16.0), 11.0, 600, MUTED, Align::Left);
+        if !self.s.phone {
+            self.g.text_wrap("Phone transfer is off. Turn it on in Settings.", R::new(pc.x + 14.0, pc.y + 40.0, pc.w - 28.0, 60.0), 12.5, 400, MUTED, Align::Left);
+        } else if let Some(err) = self.phone.error.clone() {
+            self.g.text_wrap(&format!("Phone transfer {}", err.to_lowercase()), R::new(pc.x + 14.0, pc.y + 40.0, pc.w - 28.0, 80.0), 12.5, 400, MUTED, Align::Left);
+        } else if let Some((url, q)) = self.qr.as_ref().map(|(u, q)| (u.clone(), q.clone())) {
+            let side = pc.w - 28.0;
+            let box_ = R::new(pc.x + 14.0, pc.y + 36.0, side, side);
+            self.g.rrect(box_, 12.0, C::rgb(0xffffff));
+            let n = q.size();
+            let m = (side - 16.0) / n as f32;
+            for yy in 0..n { for xx in 0..n { if q.get_module(xx, yy) {
+                self.g.rect(R::new(box_.x + 8.0 + xx as f32 * m, box_.y + 8.0 + yy as f32 * m, m + 0.3, m + 0.3), C::rgb(0x111111));
+            } } }
+            self.g.text_wrap("Scan with your phone's camera. Phone and PC must be on the same Wi-Fi.", R::new(pc.x + 14.0, box_.bottom() + 8.0, pc.w - 28.0, 44.0), 11.5, 400, MUTED, Align::Left);
+            self.g.text(&url.replace("http://", ""), R::new(pc.x + 14.0, box_.bottom() + 50.0, pc.w - 28.0, 16.0), 9.5, 400, DIM, Align::Left);
+        } else {
+            self.g.text("Starting…", R::new(pc.x + 14.0, pc.y + 40.0, pc.w - 28.0, 20.0), 12.5, 400, MUTED, Align::Left);
+        }
+        let rb = R::new(pc.x + 14.0, pc.bottom() - 46.0, pc.w - 28.0, 32.0);
+        self.g.rrect(rb, 10.0, if self.hovered(Act::ShelfReceived) { LINE } else { CARD2 });
+        self.g.text("Open received files", rb, 12.5, 500, TEXT, Align::Center);
+        self.hit_add(rb, Act::ShelfReceived);
+        let _ = ac;
+    }
+}
+
+/// The part of `r` that is vertically inside `area` (zero height if none).
+fn clamp_y(r: R, area: R) -> R {
+    let top = r.y.max(area.y);
+    let bottom = r.bottom().min(area.bottom());
+    R::new(r.x, top, r.w, (bottom - top).max(0.0))
+}
+
+fn time_label(h24: bool, h: u32, m: u32) -> String {
+    if h24 { format!("{:02}:{:02}", h, m) } else { format!("{}:{:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, m, if h < 12 { "AM" } else { "PM" }) }
 }
 
 // ============================================================ little animated bars
@@ -428,6 +644,14 @@ pub fn icon(a: &mut App, name: &str, x: f32, y: f32, size: f32, c: C) {
         "gear" => {
             let (cx, cy) = p(12.0, 12.0); g.ring(cx, cy, 3.2 * k, c, w);
             for i in 0..8 { let t = (i as f32 * 45.0f32).to_radians(); g.poly(&[(cx + t.cos() * 6.5 * k, cy + t.sin() * 6.5 * k), (cx + t.cos() * 9.5 * k, cy + t.sin() * 9.5 * k)], c, w); }
+        }
+        "calendar" => {
+            g.rrect_line(crate::gfx::R::new(x + 3.0 * k, y + 5.0 * k, 18.0 * k, 16.0 * k), 3.0 * k, c, w);
+            g.poly(&[p(3.0, 10.0), p(21.0, 10.0)], c, w); g.poly(&[p(8.0, 3.0), p(8.0, 7.0)], c, w); g.poly(&[p(16.0, 3.0), p(16.0, 7.0)], c, w);
+        }
+        "clipboard" => {
+            g.rrect_line(crate::gfx::R::new(x + 6.0 * k, y + 4.0 * k, 12.0 * k, 17.0 * k), 2.0 * k, c, w);
+            g.poly(&[p(9.0, 4.0), p(9.0, 3.0), p(15.0, 3.0), p(15.0, 4.0)], c, w); g.poly(&[p(9.0, 10.0), p(15.0, 10.0)], c, w); g.poly(&[p(9.0, 14.0), p(15.0, 14.0)], c, w);
         }
         "search" => { let (cx, cy) = p(10.5, 10.5); g.ring(cx, cy, 6.5 * k, c, w); g.poly(&[p(15.5, 15.5), p(20.0, 20.0)], c, w); }
         "prev" => { g.poly(&[p(6.0, 5.0), p(6.0, 19.0)], c, w * 1.2); g.fill_poly(&[p(19.0, 5.0), p(8.5, 12.0), p(19.0, 19.0)], c); }

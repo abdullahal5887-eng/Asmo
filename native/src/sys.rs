@@ -29,6 +29,25 @@ pub fn volume() -> Option<(f32, bool)> {
 pub fn set_volume(x: f32) { unsafe { if let Some(v) = endpoint() { let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null()); } } }
 pub fn toggle_mute() { unsafe { if let Some(v) = endpoint() { if let Ok(m) = v.GetMute() { let _ = v.SetMute(!m.as_bool(), std::ptr::null()); } } } }
 
+// ------------------------------------------------------------ file icons
+/// The large (32 px) shell icon for a file or folder. The caller destroys it.
+pub fn file_icon(path: &str) -> Option<HICON> {
+    let w = wide(path);
+    let mut info = SHFILEINFOW::default();
+    unsafe {
+        let r = SHGetFileInfoW(PCWSTR(w.as_ptr()), windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
+        if r == 0 || info.hIcon.is_invalid() { return None; }
+    }
+    Some(info.hIcon)
+}
+pub fn destroy_icon(h: HICON) { unsafe { let _ = DestroyIcon(h); } }
+
+/// Open Explorer with the file selected.
+pub fn reveal(path: &str) {
+    let args = wide(&format!("/select,\"{}\"", path));
+    unsafe { ShellExecuteW(None, w!("open"), w!("explorer.exe"), PCWSTR(args.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL); }
+}
+
 // ------------------------------------------------------------ full screen
 pub fn foreground_fullscreen(own: HWND) -> bool {
     unsafe {

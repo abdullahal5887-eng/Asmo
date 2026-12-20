@@ -317,6 +317,15 @@ impl Gfx {
             self.rt.CreateBitmapFromWicBitmap(&conv, None).ok()
         }
     }
+    /// Turn a Windows icon (for example a file's icon from the shell) into a bitmap.
+    pub fn icon_bitmap(&self, icon: HICON) -> Option<ID2D1Bitmap> {
+        unsafe {
+            let wb = self.wic.CreateBitmapFromHICON(icon).ok()?;
+            let conv = self.wic.CreateFormatConverter().ok()?;
+            conv.Initialize(&wb, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+            self.rt.CreateBitmapFromWicBitmap(&conv, None).ok()
+        }
+    }
     /// Draw a bitmap covering `r` with rounded corners.
     pub fn bitmap(&self, bmp: &ID2D1Bitmap, r: R, rad: f32) {
         unsafe {
@@ -344,5 +353,3 @@ impl Drop for Gfx {
     }
 }
 
-#[allow(dead_code)]
-pub fn _unused(_: HICON) {}
