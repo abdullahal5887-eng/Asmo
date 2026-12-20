@@ -9,7 +9,9 @@ mod media;
 mod net;
 mod phone;
 mod sys;
+mod library;
 mod ui;
+mod wallpaper;
 mod widgets;
 
 use gfx::{Gfx, R};
@@ -43,6 +45,7 @@ const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_APP_DROP: u32 = WM_APP + 4;
 const WM_APP_PHONE: u32 = WM_APP + 5;
 const ID_WIDGETS: usize = 5;
+const WM_APP_LIBRARY: u32 = WM_APP + 6;
 const ID_ANIM: usize = 1;
 const ID_TICK: usize = 2;
 const ID_CLOSE: usize = 3;
@@ -76,10 +79,20 @@ pub struct Settings {
     pub widget_size: u8,
     pub widget_lock: bool,
     pub widget_seconds: bool,
+    /// live wallpaper: 0 none, 1 a video from the library, 2 one of Asmo's animated ones
+    pub wall_kind: u8,
+    pub wall_path: String,
+    pub wall_fit: u8,
+    pub wall_sound: bool,
+    pub wall_pause_max: bool,
+    pub wall_pause_battery: bool,
+    /// the Windows wallpaper from before a picture was set here
+    pub wall_prev: String,
 }
 impl Default for Settings {
     fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, phone: true, accent: 0, dock: true, hide_taskbar: true, dock_size: 48, dock_magnify: true, dock_reserve: true, tb_orig: None, glass: false, glass_tint: 1,
-        widgets_on: vec![true, true, false, true, false, false], widget_pos: vec![None; 6], widget_style: 0, widget_size: 1, widget_lock: false, widget_seconds: false } }
+        widgets_on: vec![true, true, false, true, false, false], widget_pos: vec![None; 6], widget_style: 0, widget_size: 1, widget_lock: false, widget_seconds: false,
+        wall_kind: 0, wall_path: String::new(), wall_fit: 0, wall_sound: false, wall_pause_max: true, wall_pause_battery: true, wall_prev: String::new() } }
 }
 fn settings_path() -> std::path::PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
@@ -90,7 +103,7 @@ fn load_settings() -> Settings {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tab { Home, Music, Calendar, Timer, Clipboard, Shelf, Controls, Widgets, Settings }
+pub enum Tab { Home, Music, Calendar, Timer, Clipboard, Shelf, Controls, Widgets, Wallpaper, Settings }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -101,6 +114,7 @@ pub enum Act {
     ShelfOpen(u64), ShelfDel(u64), ShelfClear, ShelfReceived, ShelfList,
     DockToggle(u8), DockSize(u32), Look(bool), Tint(u8),
     WidgetOn(usize), WidgetStyle(u8), WidgetSize(u8), WidgetLock, WidgetSeconds, WidgetReset,
+    WallGen(usize), WallLib(usize), WallDel(usize), WallAdd, WallFolder, WallStop, WallFit(u8), WallToggle(u8), WallList,
 }
 
 pub struct Timer { pub total: u32, pub left: u32, pub running: bool, pub end_at: Option<Instant>, pub mode: &'static str, pub sessions: u32, pub preset: usize, pub custom: u32 }
@@ -165,6 +179,14 @@ pub struct App {
     pub island_now: (R, f32),
     pub shapes: Vec<sys::Shape>,
     pub widgets: Option<Box<widgets::Widgets>>,
+    pub wall: Option<Box<wallpaper::Live>>,
+    pub wall_pause: Option<&'static str>,
+    pub lib: Vec<library::Entry>,
+    pub lib_thumbs: library::Thumbs,
+    pub lib_bmps: std::collections::HashMap<String, ID2D1Bitmap>,
+    pub lib_scroll: f32,
+    pub lib_import: Arc<Mutex<Option<usize>>>,
+    pub lib_busy: bool,
 }
 
 static mut APP: Option<Box<App>> = None;
@@ -280,6 +302,7 @@ impl App {
         let fs = self.s.hide_fullscreen && sys::foreground_fullscreen(self.hwnd);
         if fs != self.hidden_fs { self.hidden_fs = fs; self.apply_visibility(); }
         if let Some((_, t)) = &self.alert { if t.elapsed().as_secs() >= 6 { self.alert = None; self.update_pill_target(); } }
+        self.wallpaper_tick();
         // reminders
         let now = data::now_key();
         let mut due = Vec::new();
@@ -447,6 +470,7 @@ impl App {
         match self.hover {
             Some(Act::Lyrics) => { self.lyr_offset -= delta * 40.0; self.lyr_manual_until = Some(Instant::now()); self.render(); }
             Some(Act::ClipList) | Some(Act::ClipCopy(_)) | Some(Act::ClipDel(_)) => { self.clip_scroll = (self.clip_scroll - delta * 60.0).max(0.0); self.render(); }
+            Some(Act::WallList) | Some(Act::WallLib(_)) | Some(Act::WallGen(_)) | Some(Act::WallDel(_)) => { self.lib_scroll = (self.lib_scroll - delta * 60.0).max(0.0); self.render(); }
             Some(Act::ShelfList) | Some(Act::ShelfOpen(_)) | Some(Act::ShelfDel(_)) => { self.shelf_scroll = (self.shelf_scroll - delta * 60.0).max(0.0); self.render(); }
             Some(Act::Volume) | Some(Act::Mute) => { let v = self.vol.map(|v| v.0).unwrap_or(0.5) + delta * 0.02; sys::set_volume(v); self.vol = sys::volume(); self.render(); }
             _ => {}
@@ -456,10 +480,15 @@ impl App {
     fn act(&mut self, a: Act) {
         match a {
             Act::Tab(t) => {
+                if self.tab == Tab::Wallpaper && t != Tab::Wallpaper {
+                    self.lib_bmps.clear();
+                    if let Ok(mut th) = self.lib_thumbs.lock() { th.retain(|_, v| v.is_none()); }
+                }
                 self.tab = t;
                 if t == Tab::Controls { self.vol = sys::volume(); }
                 if t == Tab::Settings { self.mem_mb = mem_mb(); }
                 if t == Tab::Shelf { self.refresh_qr(); }
+                if t == Tab::Wallpaper { self.refresh_library(); }
                 if t == Tab::Calendar && self.cal_sel.0 == 0 { let (y, m, d, _, _) = data::now(); self.cal_sel = (y, m, d); self.cal_month = (y, m); }
                 self.lyr_manual_until = None;
             }
@@ -537,6 +566,37 @@ impl App {
             Act::WidgetOn(i) => { if let Some(v) = self.s.widgets_on.get_mut(i) { *v = !*v; } self.save(); self.apply_widgets(); }
             Act::WidgetStyle(n) => { self.s.widget_style = n.min(2); self.save(); self.widgets_update(true); }
             Act::WidgetSize(n) => { self.s.widget_size = n.min(2); self.save(); if let Some(w) = self.widgets.as_mut() { let s = self.s.clone(); w.relayout(&s); } self.widgets_update(true); }
+            Act::WallGen(i) => self.start_wallpaper(2, wallpaper::GENERATED[i.min(1)].to_string()),
+            Act::WallLib(i) => {
+                if let Some(e) = self.lib.get(i).cloned() {
+                    if e.video { self.start_wallpaper(1, e.path); }
+                    else {
+                        // a picture: becomes the normal Windows wallpaper
+                        self.stop_wallpaper(false);
+                        if self.s.wall_prev.is_empty() { self.s.wall_prev = wallpaper::current_wallpaper(); }
+                        if wallpaper::set_wallpaper(&e.path) { self.s.wall_kind = 3; self.s.wall_path = e.path; }
+                        self.save();
+                    }
+                }
+            }
+            Act::WallDel(i) => {
+                if let Some(e) = self.lib.get(i).cloned() {
+                    if self.s.wall_path == e.path && self.s.wall_kind == 1 { self.stop_wallpaper(true); }
+                    if library::remove(&e.path) { self.lib.retain(|x| x.path != e.path); self.lib_bmps.remove(&e.path); }
+                }
+            }
+            Act::WallAdd => {
+                self.close();
+                let files = library::pick_files();
+                if !files.is_empty() { self.lib_busy = true; library::import(files, self.hwnd.0 as isize, WM_APP_LIBRARY, self.lib_import.clone()); }
+            }
+            Act::WallFolder => { let d = library::folder(); let _ = std::fs::create_dir_all(&d); sys::open(&d.display().to_string()); }
+            Act::WallStop => self.stop_wallpaper(true),
+            Act::WallFit(f) => { self.s.wall_fit = f.min(2); self.save(); if let Some(w) = self.wall.as_mut() { w.set_fit(f.min(2)); } }
+            Act::WallToggle(0) => { self.s.wall_sound = !self.s.wall_sound; self.save(); if let Some(w) = &self.wall { w.set_sound(self.s.wall_sound); } }
+            Act::WallToggle(1) => { self.s.wall_pause_max = !self.s.wall_pause_max; self.save(); }
+            Act::WallToggle(_) => { self.s.wall_pause_battery = !self.s.wall_pause_battery; self.save(); }
+            Act::WallList => {}
             Act::WidgetLock => { self.s.widget_lock = !self.s.widget_lock; self.save(); }
             Act::WidgetSeconds => { self.s.widget_seconds = !self.s.widget_seconds; self.save(); self.widgets_update(true); }
             Act::WidgetReset => { self.s.widget_pos = vec![None; widgets::COUNT]; self.save(); if let Some(w) = self.widgets.as_mut() { let s = self.s.clone(); w.relayout(&s); } self.widgets_update(true); }
@@ -559,6 +619,55 @@ impl App {
         }
         self.render();
     }
+    // ------------------------------------------------------------ live wallpaper
+    pub fn refresh_library(&mut self) {
+        self.lib = library::scan();
+        let paths: Vec<String> = self.lib.iter().map(|e| e.path.clone()).collect();
+        library::make_thumbs(paths, self.lib_thumbs.clone(), self.hwnd.0 as isize, WM_APP_REDRAW);
+    }
+    /// Thumbnail bitmap for a library file, once it has been made.
+    pub fn lib_thumb(&mut self, path: &str) -> Option<ID2D1Bitmap> {
+        if let Some(b) = self.lib_bmps.get(path) { return Some(b.clone()); }
+        let raw = self.lib_thumbs.lock().ok()?.get(path).cloned().flatten()?;
+        let b = self.g.bitmap_from_bgra(raw.0, raw.1, &raw.2)?;
+        self.lib_bmps.insert(path.to_string(), b.clone());
+        Some(b)
+    }
+    /// kind 1 = a video file, 2 = one of Asmo's animated wallpapers (by name).
+    pub fn start_wallpaper(&mut self, kind: u8, what: String) {
+        if self.wall.is_none() {
+            let inst: HINSTANCE = unsafe { GetModuleHandleW(None).map(|m| m.into()).unwrap_or_default() };
+            match unsafe { wallpaper::Live::new(inst, self.s.wall_fit) } {
+                Ok(w) => self.wall = Some(Box::new(w)),
+                Err(_) => { self.notify("Asmo", "Couldn't start the live wallpaper."); return; }
+            }
+        }
+        // a picture set here before: put the earlier Windows wallpaper back underneath
+        if self.s.wall_kind == 3 && !self.s.wall_prev.is_empty() { let p = std::mem::take(&mut self.s.wall_prev); wallpaper::set_wallpaper(&p); }
+        let w = self.wall.as_mut().unwrap();
+        let r = unsafe {
+            if kind == 1 { w.play_video(&what, self.s.wall_sound) }
+            else { w.play_generated(wallpaper::GENERATED.iter().position(|g| *g == what).unwrap_or(0)) }
+        };
+        if r.is_err() { w.error = Some("This wallpaper couldn't be started.".into()); }
+        self.wall_pause = None;
+        self.s.wall_kind = kind; self.s.wall_path = what;
+        self.save();
+    }
+    pub fn stop_wallpaper(&mut self, forget: bool) {
+        if let Some(mut w) = self.wall.take() { w.destroy(); }
+        if forget {
+            if self.s.wall_kind == 3 && !self.s.wall_prev.is_empty() { let p = std::mem::take(&mut self.s.wall_prev); wallpaper::set_wallpaper(&p); }
+            self.s.wall_kind = 0; self.s.wall_path.clear(); self.save();
+        }
+    }
+    fn wallpaper_tick(&mut self) {
+        let own = [self.hwnd];
+        let reason = if self.wall.is_some() { wallpaper::pause_reason(self.s.wall_pause_max, self.s.wall_pause_battery, &own) } else { None };
+        if let Some(w) = self.wall.as_mut() { w.set_paused(reason.is_some()); }
+        if reason != self.wall_pause { self.wall_pause = reason; if self.is_open() && self.tab == Tab::Wallpaper { self.render(); } }
+    }
+
     // ------------------------------------------------------------ desktop widgets
     pub fn apply_widgets(&mut self) {
         while self.s.widgets_on.len() < widgets::COUNT { self.s.widgets_on.push(false); }
@@ -727,9 +836,12 @@ impl App {
         let mut added = false;
         for e in evs {
             match e {
-                dnd::DropEvent::Enter => { self.tab = Tab::Shelf; self.refresh_qr(); self.open(); }
+                dnd::DropEvent::Enter => { if !(self.is_open() && self.tab == Tab::Wallpaper) { self.tab = Tab::Shelf; self.refresh_qr(); } self.open(); }
                 dnd::DropEvent::Leave => {}
-                dnd::DropEvent::Drop(paths) => { for p in paths { added |= self.d.add_shelf(&p); } }
+                dnd::DropEvent::Drop(paths) => {
+                    if self.tab == Tab::Wallpaper { self.lib_busy = true; library::import(paths, self.hwnd.0 as isize, WM_APP_LIBRARY, self.lib_import.clone()); }
+                    else { for p in paths { added |= self.d.add_shelf(&p); } }
+                }
             }
         }
         if added { self.d.save(); self.sync_phone(); }
@@ -863,6 +975,13 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_CLIPBOARDUPDATE => a.on_clipboard(),
         WM_APP_DROP => a.on_drop(),
         WM_APP_PHONE => a.on_phone(),
+        WM_APP_LIBRARY => {
+            a.lib_busy = false;
+            let n = a.lib_import.lock().ok().and_then(|mut g| g.take()).unwrap_or(0);
+            a.refresh_library();
+            a.notify("Asmo", &if n == 0 { "No wallpapers were added (only videos and pictures can be).".to_string() } else { format!("{} wallpaper{} added to your library", n, if n == 1 { "" } else { "s" }) });
+            a.render();
+        }
         WM_APP_TRAY => match (l.0 & 0xffff) as u32 {
             WM_LBUTTONUP => { a.hidden_user = !a.hidden_user; a.apply_visibility(); }
             WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(a),
@@ -871,6 +990,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => { a.place(); a.render(); if let Some(d) = a.dock.as_mut() { d.place(); } a.dock_render(); if let Some(w) = a.widgets.as_mut() { let s = a.s.clone(); w.relayout(&s); } a.widgets_update(true); }
         WM_ENDSESSION => { if let Some(mut d) = a.dock.take() { d.destroy(); } if let Some(orig) = a.s.tb_orig.take() { dock::set_taskbar_state(orig); a.save(); } }
         WM_DESTROY => {
+            if let Some(mut w) = a.wall.take() { w.destroy(); }
             if let Some(mut w) = a.widgets.take() { w.destroy(); }
             if let Some(mut d) = a.dock.take() { d.destroy(); }
             if let Some(orig) = a.s.tb_orig.take() { dock::set_taskbar_state(orig); a.save(); }
@@ -879,7 +999,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             PostQuitMessage(0);
         }
-        m if m == a.tray_msg && m != 0 => add_tray(h),   // Explorer restarted: put the tray icon back
+        m if m == a.tray_msg && m != 0 => {
+            add_tray(h);
+            if a.wall.is_some() { if let Some(mut w) = a.wall.take() { w.destroy(); } let (k, p) = (a.s.wall_kind, a.s.wall_path.clone()); a.start_wallpaper(k, p); }
+        }   // Explorer restarted: put the tray icon back
         _ => return DefWindowProcW(h, msg, w, l),
     }
     LRESULT(0)
@@ -942,6 +1065,18 @@ pub unsafe extern "system" fn widget_proc(h: HWND, msg: u32, w: WPARAM, l: LPARA
     LRESULT(0)
 }
 
+pub unsafe extern "system" fn wall_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let a = match app() { Some(a) => a, None => return DefWindowProcW(h, msg, w, l) };
+    if a.wall.as_ref().map(|x| x.hwnd != h).unwrap_or(true) { return DefWindowProcW(h, msg, w, l); }
+    match msg {
+        WM_TIMER if w.0 == wallpaper::ID_FRAME => a.wall.as_mut().unwrap().frame(),
+        wallpaper::WM_APP_WALLEVENT => { a.wall.as_mut().unwrap().on_event(w.0 as u32); if a.is_open() && a.tab == Tab::Wallpaper { a.render(); } }
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        _ => return DefWindowProcW(h, msg, w, l),
+    }
+    LRESULT(0)
+}
+
 pub unsafe extern "system" fn popup_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let a = match app() { Some(a) => a, None => return DefWindowProcW(h, msg, w, l) };
     if a.dock.as_ref().map(|d| d.popup != h).unwrap_or(true) { return DefWindowProcW(h, msg, w, l); }
@@ -988,6 +1123,8 @@ fn main() -> Result<()> {
             icons: std::collections::HashMap::new(), drops: Arc::new(Mutex::new(Vec::new())), phone: phone::Phone::new(), qr: None,
             ignore_clip: 0, flash: None, press: None, dock: None,
             island_now: (R::new(0.0, 0.0, 0.0, 0.0), 0.0), shapes: Vec::new(), widgets: None,
+            wall: None, wall_pause: None, lib: Vec::new(), lib_thumbs: Arc::new(Mutex::new(std::collections::HashMap::new())), lib_bmps: std::collections::HashMap::new(),
+            lib_scroll: 0.0, lib_import: Arc::new(Mutex::new(None)), lib_busy: false,
         });
         a.place();
         APP = Some(a);
@@ -1000,6 +1137,7 @@ fn main() -> Result<()> {
         a.apply_dock();
         a.apply_glass();
         a.apply_widgets();
+        if a.s.wall_kind == 1 && std::path::Path::new(&a.s.wall_path).exists() || a.s.wall_kind == 2 { let (k, p) = (a.s.wall_kind, a.s.wall_path.clone()); a.start_wallpaper(k, p); }
         SetTimer(hwnd, ID_WIDGETS, 1000, None);
         a.sync_phone();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);

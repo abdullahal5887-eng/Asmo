@@ -357,6 +357,13 @@ impl Gfx {
             self.rt.CreateBitmapFromWicBitmap(&conv, None).ok()
         }
     }
+    /// A bitmap from raw BGRA pixels (thumbnails made on another thread).
+    pub fn bitmap_from_bgra(&self, w: u32, h: u32, px: &[u8]) -> Option<ID2D1Bitmap> {
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 };
+            self.rt.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as *const _), w * 4, &props).ok()
+        }
+    }
     /// Draw a bitmap covering `r` with rounded corners.
     pub fn bitmap(&self, bmp: &ID2D1Bitmap, r: R, rad: f32) {
         unsafe {

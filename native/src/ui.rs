@@ -91,18 +91,18 @@ impl App {
         let ac = C::rgb(self.accent());
         // tab rail
         self.g.rect(R::new(p.x + 58.0, p.y + 14.0, 1.0, p.h - 28.0), line());
-        let tabs = [(Tab::Home, "home"), (Tab::Music, "music"), (Tab::Calendar, "calendar"), (Tab::Timer, "timer"), (Tab::Clipboard, "clipboard"), (Tab::Shelf, "folder"), (Tab::Controls, "sliders"), (Tab::Widgets, "widgets")];
+        let tabs = [(Tab::Home, "home"), (Tab::Music, "music"), (Tab::Calendar, "calendar"), (Tab::Timer, "timer"), (Tab::Clipboard, "clipboard"), (Tab::Shelf, "folder"), (Tab::Controls, "sliders"), (Tab::Widgets, "widgets"), (Tab::Wallpaper, "wallpaper")];
         for (i, (t, ic)) in tabs.iter().enumerate() {
-            let b = R::new(p.x + 10.0, p.y + 14.0 + i as f32 * 41.0, 38.0, 38.0);
+            let b = R::new(p.x + 11.0, p.y + 12.0 + i as f32 * 38.0, 36.0, 36.0);
             self.rail_button(b, *t, ic, ac);
         }
         if !self.d.shelf.is_empty() {
-            let bx = p.x + 10.0 + 30.0; let by = p.y + 14.0 + 5.0 * 41.0 + 1.0;
+            let bx = p.x + 11.0 + 28.0; let by = p.y + 12.0 + 5.0 * 38.0;
             self.g.rrect(R::new(bx - 2.0, by, 17.0, 15.0), 7.5, TEXT);
             let n = self.d.shelf.len().to_string();
             self.g.text(&n, R::new(bx - 2.0, by, 17.0, 15.0), 9.5, 700, C::rgb(0x111111), Align::Center);
         }
-        let b = R::new(p.x + 10.0, p.bottom() - 52.0, 38.0, 38.0);
+        let b = R::new(p.x + 11.0, p.bottom() - 50.0, 36.0, 36.0);
         self.rail_button(b, Tab::Settings, "gear", ac);
         let v = R::new(p.x + 78.0, p.y + 18.0, p.w - 98.0, p.h - 38.0);
         match self.tab {
@@ -113,6 +113,7 @@ impl App {
             Tab::Clipboard => self.view_clipboard(v),
             Tab::Shelf => self.view_shelf(v),
             Tab::Widgets => self.view_widgets(v),
+            Tab::Wallpaper => self.view_wallpaper(v),
             Tab::Controls => self.view_controls(v),
             Tab::Settings => self.view_settings(v),
         }
@@ -120,7 +121,7 @@ impl App {
     fn rail_button(&mut self, b: R, t: Tab, ic: &str, ac: C) {
         let on = self.tab == t;
         if on { self.g.rrect(b, 12.0, ac); } else if self.hovered(Act::Tab(t)) { self.g.rrect(b, 12.0, card2()); }
-        icon(self, ic, b.x + 10.0, b.y + 10.0, 18.0, if on { C::rgb(0x111111) } else if self.hovered(Act::Tab(t)) { TEXT } else { MUTED });
+        icon(self, ic, b.x + 9.0, b.y + 9.0, 18.0, if on { C::rgb(0x111111) } else if self.hovered(Act::Tab(t)) { TEXT } else { MUTED });
         self.hit_add(b, Act::Tab(t));
     }
 
@@ -480,7 +481,7 @@ impl App {
             self.g.circle(x, y + 13.0, 13.0, C::rgb(*c));
             self.hit_add(R::new(x - 14.0, y - 1.0, 28.0, 28.0), Act::Accent(i));
         }
-        let about = format!("Asmo 2.4 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
+        let about = format!("Asmo 2.5 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
         self.g.text(&about, R::new(v.x, v.bottom() - 20.0, v.w, 18.0), 12.0, 400, MUTED, Align::Left);
     }
 }
@@ -734,6 +735,111 @@ impl App {
     }
 }
 
+impl App {
+    // ------------------------------------------------------------ live wallpaper library
+    fn view_wallpaper(&mut self, v: R) {
+        let ac = C::rgb(self.accent());
+        self.g.text("WALLPAPER", R::new(v.x, v.y, 200.0, 16.0), 11.0, 600, MUTED, Align::Left);
+        // status
+        let status = match (&self.wall, self.s.wall_kind) {
+            (Some(w), _) if w.error.is_some() => w.error.clone().unwrap(),
+            (Some(w), _) => match self.wall_pause { Some(r) => format!("Live: {} · paused ({})", w.name, r), None => format!("Live: {} · playing", w.name) },
+            (None, 3) => "Picture wallpaper set from your library".to_string(),
+            _ => "No live wallpaper. Pick one below.".to_string(),
+        };
+        self.g.text(&status, R::new(v.x, v.y + 18.0, v.w - 250.0, 18.0), 12.0, 400, if self.wall.as_ref().map(|w| w.error.is_some()).unwrap_or(false) { C::rgb(0xff8a80) } else { TEXT }, Align::Left);
+        let mut bx = v.right();
+        for (label, a, wdt) in [("Stop", Act::WallStop, 56.0), ("Open folder", Act::WallFolder, 92.0), (if self.lib_busy { "Adding…" } else { "Add files…" }, Act::WallAdd, 88.0)] {
+            if a == Act::WallStop && self.wall.is_none() && self.s.wall_kind != 3 { continue; }
+            bx -= wdt;
+            let b = R::new(bx, v.y, wdt, 28.0);
+            let main = a == Act::WallAdd;
+            self.g.rrect(b, 8.0, if main { ac } else if self.hovered(a) { line() } else { card2() });
+            self.g.text(label, b, 12.0, 600, if main { C::rgb(0x111111) } else { TEXT }, Align::Center);
+            self.hit_add(b, a);
+            bx -= 6.0;
+        }
+        // the grid: Asmo's own animated wallpapers first, then your library
+        let grid = R::new(v.x, v.y + 44.0, v.w, v.h - 44.0 - 78.0);
+        self.hit_add(grid, Act::WallList);
+        let (tw, th) = (146.0, 108.0);
+        let cols = ((grid.w + 10.0) / (tw + 10.0)).floor().max(1.0) as usize;
+        let tw = (grid.w - (cols as f32 - 1.0) * 10.0) / cols as f32;
+        let n = crate::wallpaper::GENERATED.len() + self.lib.len();
+        let rows = (n + cols - 1) / cols;
+        self.lib_scroll = self.lib_scroll.clamp(0.0, (rows as f32 * (th + 10.0) - grid.h).max(0.0));
+        self.g.clip(grid);
+        let lib = self.lib.clone();
+        for i in 0..n {
+            let t = R::new(grid.x + (i % cols) as f32 * (tw + 10.0), grid.y + (i / cols) as f32 * (th + 10.0) - self.lib_scroll, tw, th);
+            if t.bottom() < grid.y || t.y > grid.bottom() { continue; }
+            let shot = R::new(t.x, t.y, t.w, th - 26.0);
+            let (name, sub, act, current, del) = if i < crate::wallpaper::GENERATED.len() {
+                let nm = crate::wallpaper::GENERATED[i];
+                self.g.rrect(shot, 10.0, C::rgb(if i == 0 { 0x0b1530 } else { 0x05060a }));
+                if i == 0 {
+                    for (k, c) in [0x2dd4bf, 0x8b5cf6, 0xff7a59].iter().enumerate() { self.g.circle(shot.x + shot.w * (0.3 + 0.2 * k as f32), shot.cy() + if k == 1 { -8.0 } else { 6.0 }, 26.0, C(*c, 0.35)); }
+                } else {
+                    for k in 0..14 { let (x, y) = (shot.x + 10.0 + ((k * 37) % 120) as f32 * shot.w / 130.0, shot.y + 8.0 + ((k * 53) % 60) as f32); self.g.circle(x, y, 1.8, C(0xe0f2fe, 0.8)); }
+                }
+                (nm.to_string(), "Animated · by Asmo".to_string(), Act::WallGen(i), self.s.wall_kind == 2 && self.s.wall_path == nm, None)
+            } else {
+                let e = &lib[i - crate::wallpaper::GENERATED.len()];
+                match self.lib_thumb(&e.path) {
+                    Some(b) => self.g.bitmap(&b, shot, 10.0),
+                    None => { self.g.rrect(shot, 10.0, card2()); icon(self, if e.video { "music" } else { "wallpaper" }, shot.cx() - 12.0, shot.cy() - 12.0, 24.0, MUTED); }
+                }
+                let li = i - crate::wallpaper::GENERATED.len();
+                let cur = (self.s.wall_kind == 1 || self.s.wall_kind == 3) && self.s.wall_path == e.path;
+                (e.name.clone(), format!("{} · {}", if e.video { "Video" } else { "Picture" }, data::fmt_size(e.size)), Act::WallLib(li), cur, Some(Act::WallDel(li)))
+            };
+            if current { self.g.rrect_line(shot.inset(-1.5), 11.5, ac, 2.5); }
+            if self.hovered(act) { self.g.rrect(shot, 10.0, C(0xffffff, 0.08)); }
+            self.g.text(&name, R::new(t.x + 2.0, shot.bottom() + 4.0, t.w - 4.0, 14.0), 11.5, 600, TEXT, Align::Left);
+            self.g.text(&sub, R::new(t.x + 2.0, shot.bottom() + 18.0, t.w - 4.0, 12.0), 10.0, 400, MUTED, Align::Left);
+            self.hit_add(clamp_y(t, grid), act);
+            if let Some(d) = del {
+                if self.hovered(act) || self.hovered(d) {
+                    let x = R::new(shot.right() - 24.0, shot.y + 4.0, 20.0, 20.0);
+                    self.g.circle(x.cx(), x.cy(), 10.0, if self.hovered(d) { C::rgb(0xe5484d) } else { C(0x000000, 0.6) });
+                    self.g.text("✕", x, 10.0, 600, TEXT, Align::Center);
+                    self.hit_add(clamp_y(x, grid), d);
+                }
+            }
+        }
+        self.g.unclip();
+        if self.lib.is_empty() {
+            self.g.text_wrap("Your library is empty. Add files…, drop videos or pictures on this tab, or put them in the folder (Open folder).", R::new(grid.x, grid.y + th + 18.0, grid.w, 40.0), 12.5, 400, MUTED, Align::Left);
+        }
+        // options
+        let oy = v.bottom() - 70.0;
+        self.g.text("Fit", R::new(v.x, oy, 40.0, 28.0), 13.0, 400, TEXT, Align::Left);
+        for (i, label) in ["Fill", "Fit", "Stretch"].iter().enumerate() {
+            let b = R::new(v.x + 36.0 + i as f32 * 74.0, oy, 68.0, 28.0);
+            let a = Act::WallFit(i as u8);
+            self.g.rrect(b, 8.0, if self.hovered(a) { line() } else { card2() });
+            if self.s.wall_fit == i as u8 { self.g.rrect_line(b.inset(1.0), 7.0, ac, 2.0); }
+            self.g.text(label, b, 12.0, 600, TEXT, Align::Center);
+            self.hit_add(b, a);
+        }
+        let toggles = [(0u8, "Sound", self.s.wall_sound), (1, "Pause when an app is maximized", self.s.wall_pause_max), (2, "Pause on battery", self.s.wall_pause_battery)];
+        let mut tx = v.x;
+        for (id, label, on) in toggles {
+            let lw = self.g.measure(label, 12.0, 400) + 52.0;
+            let row = R::new(tx, oy + 38.0, lw, 28.0);
+            let a = Act::WallToggle(id);
+            if self.hovered(a) { self.g.rrect(row, 8.0, card()); }
+            let sw = R::new(row.x + 4.0, row.cy() - 9.0, 32.0, 18.0);
+            self.g.rrect(sw, 9.0, if on { ac } else { card2() });
+            self.g.circle(if on { sw.right() - 9.0 } else { sw.x + 9.0 }, sw.cy(), 6.0, if on { C::rgb(0x111111) } else { MUTED });
+            self.g.text(label, R::new(row.x + 42.0, row.y, lw - 42.0, row.h), 12.0, 400, TEXT, Align::Left);
+            self.hit_add(row, a);
+            tx += lw + 8.0;
+        }
+        self.g.text("Videos use about 50–150 MB while playing.", R::new(v.x + 270.0, oy, v.w - 270.0, 28.0), 11.0, 400, MUTED, Align::Right);
+    }
+}
+
 fn time_label(h24: bool, h: u32, m: u32) -> String {
     if h24 { format!("{:02}:{:02}", h, m) } else { format!("{}:{:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, m, if h < 12 { "AM" } else { "PM" }) }
 }
@@ -783,6 +889,11 @@ pub fn icon_g(g: &crate::gfx::Gfx, name: &str, x: f32, y: f32, size: f32, c: C) 
             g.poly(&[p(6.0, 7.0), p(7.0, 20.0), p(17.0, 20.0), p(18.0, 7.0)], c, w);
             if name == "binfull" { g.fill_poly(&[p(7.6, 11.0), p(16.4, 11.0), p(15.9, 18.5), p(8.1, 18.5)], c.a(0.55)); }
             else { g.poly(&[p(10.0, 11.0), p(10.0, 17.0)], c, w); g.poly(&[p(14.0, 11.0), p(14.0, 17.0)], c, w); }
+        }
+        "wallpaper" => {
+            g.rrect_line(crate::gfx::R::new(x + 3.0 * k, y + 4.0 * k, 18.0 * k, 16.0 * k), 2.5 * k, c, w);
+            g.poly(&[p(3.5, 17.0), p(9.0, 11.5), p(13.0, 15.0), p(16.0, 12.5), p(20.5, 17.0)], c, w);
+            let (cx, cy) = p(15.5, 8.5); g.circle(cx, cy, 1.6 * k, c);
         }
         "widgets" => {
             g.rrect_line(crate::gfx::R::new(x + 3.0 * k, y + 3.0 * k, 8.0 * k, 10.0 * k), 2.0 * k, c, w);
