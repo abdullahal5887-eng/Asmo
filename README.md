@@ -1,5 +1,28 @@
 # Asmo: a dynamic notch for Windows 10 and 11
 
+This repository has two versions of Asmo:
+
+| | Asmo 2.0 (native) — `native/` | Asmo 1.1 (Electron) — root folder |
+|---|---|---|
+| Download size | about 300 KB | about 110 MB |
+| Memory | aimed at 15–30 MB | about 150–300 MB |
+| Built with | Rust, Direct2D, DirectWrite, WinRT | Electron (HTML/JS) |
+| Features so far | Notch: clock, weather, music with synced lyrics, focus timer, quick settings, tray, hide in full screen | Everything below, including calendar, clipboard, shelf, phone transfer and the dock |
+
+The native version is being built in stages: calendar and reminders, clipboard history, file shelf and phone transfer come next, then the dock.
+
+## Asmo 2.0 (native)
+Download `Asmo-2.0.0-win.zip`, put **Asmo.exe** in a folder you'll keep, and double-click it. There's no installer and nothing else to install. Settings shows how much memory Asmo is using.
+
+Build it from Linux or Windows with Rust:
+```
+cd native
+rustup target add x86_64-pc-windows-gnu   # on Linux, also install mingw-w64
+cargo build --release
+```
+
+## Asmo 1.1 (Electron)
+
 ## Install
 1. Download `Asmo-1.1.0-win.zip`.
 2. Right-click it, choose **Extract All…**, and pick a folder you'll keep, such as `C:\Asmo`.

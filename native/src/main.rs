@@ -1,0 +1,593 @@
+// Asmo (native): a dynamic notch for Windows 10 and 11, drawn with Direct2D into a layered window.
+#![windows_subsystem = "windows"]
+mod gfx;
+mod media;
+mod net;
+mod sys;
+mod ui;
+
+use gfx::{Gfx, R};
+use media::{Cmd, Media};
+use net::{Lyrics, Weather};
+use serde::{Deserialize, Serialize};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub const WIN_W: f32 = 760.0;
+pub const WIN_H: f32 = 470.0;
+pub const PANEL_W: f32 = 720.0;
+pub const PANEL_H: f32 = 420.0;
+
+const WM_APP_MEDIA: u32 = WM_APP + 1;
+const WM_APP_REDRAW: u32 = WM_APP + 2;
+const WM_APP_TRAY: u32 = WM_APP + 3;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const ID_ANIM: usize = 1;
+const ID_TICK: usize = 2;
+const ID_CLOSE: usize = 3;
+const ID_WEATHER: usize = 4;
+
+pub const ACCENTS: [u32; 7] = [0xff7a59, 0x4ade80, 0x38bdf8, 0xa78bfa, 0xf472b6, 0xfacc15, 0xf5f5f5];
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Settings {
+    pub city: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub use24h: bool,
+    pub lyrics: bool,
+    pub hide_fullscreen: bool,
+    pub accent: usize,
+}
+impl Default for Settings {
+    fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, accent: 0 } }
+}
+fn settings_path() -> std::path::PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    std::path::Path::new(&base).join("Asmo").join("native-settings.json")
+}
+fn load_settings() -> Settings {
+    std::fs::read_to_string(settings_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab { Home, Music, Timer, Controls, Settings }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    Tab(Tab), Media(u8), Seek, Volume, Mute, Tile(usize), Search, City, Toggle(u8), Accent(usize),
+    Preset(usize), TimerStart, TimerReset, TimerMinus, TimerPlus, TimerSet, Lyrics,
+}
+
+pub struct Timer { pub total: u32, pub left: u32, pub running: bool, pub end_at: Option<Instant>, pub mode: &'static str, pub sessions: u32, pub preset: usize, pub custom: u32 }
+
+pub struct App {
+    pub hwnd: HWND,
+    pub g: Gfx,
+    pub scale: f32,
+    pub mon: RECT,
+    pub s: Settings,
+    pub media: Arc<Mutex<Media>>,
+    pub media_tx: Sender<Cmd>,
+    pub m: Media,                     // copy for this frame
+    pub art: Option<ID2D1Bitmap>,
+    pub art_gen: u32,
+    pub weather: Arc<Mutex<Option<Weather>>>,
+    pub lyrics: Arc<Mutex<(String, Lyrics)>>,
+    pub lyr_key: String,
+    pub lyr_offset: f32,
+    pub lyr_manual_until: Option<Instant>,
+    pub lyr_heights: (String, f32, Vec<f32>),  // cached line heights: (song, width, heights)
+    pub tab: Tab,
+    pub open_from: f32,
+    pub open_to: f32,
+    pub open_t: f32,
+    pub anim_start: Instant,
+    pub pill_w: f32,
+    pub pill_h: f32,
+    pub pill_from: (f32, f32),
+    pub pill_target: (f32, f32),
+    pub pill_anim_start: Instant,
+    pub hits: Vec<(R, Act)>,
+    pub hover: Option<Act>,
+    pub mouse: (f32, f32),
+    pub down: Option<Act>,
+    pub tracking: bool,
+    pub timer: Timer,
+    pub vol: Option<(f32, bool)>,
+    pub alert: Option<(String, Instant)>,
+    pub hidden_user: bool,
+    pub hidden_fs: bool,
+    pub last_pill_text: String,
+    pub view_x: f32,                  // left edge of the drawn area, in full-window DIPs
+    pub autostart: bool,
+    pub tray_msg: u32,
+    pub mem_mb: f32,
+    pub bars_t: f32,
+}
+
+static mut APP: Option<Box<App>> = None;
+#[allow(static_mut_refs)]
+fn app() -> Option<&'static mut App> { unsafe { APP.as_deref_mut() } }
+
+fn ease(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); 1.0 - (1.0 - t).powi(3) }
+
+impl App {
+    pub fn accent(&self) -> u32 { ACCENTS[self.s.accent.min(ACCENTS.len() - 1)] }
+    pub fn is_open(&self) -> bool { self.open_t > 0.001 || self.open_to > 0.0 }
+    fn animating(&self) -> bool { (self.open_t - self.open_to).abs() > 0.0005 || (self.pill_w - self.pill_target.0).abs() > 0.3 || (self.pill_h - self.pill_target.1).abs() > 0.3 }
+
+    pub fn save(&self) {
+        let p = settings_path();
+        if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+        if let Ok(j) = serde_json::to_string_pretty(&self.s) { let _ = std::fs::write(p, j); }
+    }
+
+    fn place(&mut self) {
+        unsafe {
+            let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(mon, &mut mi);
+            self.mon = mi.rcMonitor;
+            let (mut dx, mut dy) = (96u32, 96u32);
+            let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            self.scale = dx as f32 / 96.0;
+        }
+    }
+
+    /// Draw and put the frame on screen. Collapsed, the window is only as big as the pill.
+    pub fn render(&mut self) {
+        if self.hidden_user || self.hidden_fs { return; }
+        let open = self.is_open() || self.animating();
+        let (w, h, vx) = if open { (WIN_W, WIN_H, 0.0) } else {
+            let pw = self.pill_w.ceil() + 2.0;
+            (pw, self.pill_h.ceil() + 1.0, ((WIN_W - pw) / 2.0).floor())
+        };
+        self.view_x = vx;
+        unsafe {
+            if self.g.resize(w, h, self.scale).is_err() { return; }
+            self.g.begin();
+            self.g.translate(-vx, 0.0);
+            self.hits.clear();
+            self.m = self.media.lock().map(|g| g.clone()).unwrap_or_default();
+            self.draw();
+            let _ = self.g.end();
+            let full_x = self.mon.left + ((self.mon.right - self.mon.left) as f32 - WIN_W * self.scale) as i32 / 2;
+            self.g.present(self.hwnd, full_x + (vx * self.scale).round() as i32, self.mon.top);
+        }
+    }
+
+    fn start_anim(&mut self) { unsafe { SetTimer(self.hwnd, ID_ANIM, 15, None); } }
+
+    pub fn open(&mut self) {
+        unsafe { let _ = KillTimer(self.hwnd, ID_CLOSE); }
+        if self.open_to < 1.0 {
+            self.open_from = self.open_t; self.open_to = 1.0; self.anim_start = Instant::now();
+            if self.tab == Tab::Controls { self.vol = sys::volume(); }
+            if self.tab == Tab::Settings { self.mem_mb = mem_mb(); }
+            self.start_anim();
+        }
+    }
+    pub fn close(&mut self) {
+        if self.open_to > 0.0 {
+            self.open_from = self.open_t; self.open_to = 0.0; self.anim_start = Instant::now();
+            self.down = None; self.hover = None;
+            self.start_anim();
+        }
+    }
+
+    /// The size the closed pill should have right now.
+    pub fn pill_size_target(&mut self) -> (f32, f32) {
+        if self.alert.is_some() { (360.0, 40.0) }
+        else if self.timer.running || self.m.has() { (330.0, 34.0) }
+        else { (200.0, 34.0) }
+    }
+    fn update_pill_target(&mut self) {
+        self.m = self.media.lock().map(|g| g.clone()).unwrap_or_default();
+        let t = self.pill_size_target();
+        if t != self.pill_target {
+            self.pill_from = (self.pill_w, self.pill_h); self.pill_target = t; self.pill_anim_start = Instant::now();
+            self.start_anim();
+        }
+    }
+
+    fn anim_step(&mut self) {
+        let p = self.anim_start.elapsed().as_secs_f32() / 0.34;
+        self.open_t = if p >= 1.0 { self.open_to } else { self.open_from + (self.open_to - self.open_from) * ease(p) };
+        let q = self.pill_anim_start.elapsed().as_secs_f32() / 0.38;
+        if q >= 1.0 { self.pill_w = self.pill_target.0; self.pill_h = self.pill_target.1; }
+        else { self.pill_w = self.pill_from.0 + (self.pill_target.0 - self.pill_from.0) * ease(q); self.pill_h = self.pill_from.1 + (self.pill_target.1 - self.pill_from.1) * ease(q); }
+        self.bars_t += 0.016;
+        self.render();
+        unsafe {
+            if !self.animating() {
+                let _ = KillTimer(self.hwnd, ID_ANIM);
+                // the little music bars in the closed pill: a slow, cheap animation on a tiny bitmap
+                if !self.is_open() && self.m.playing && self.alert.is_none() && !self.timer.running { SetTimer(self.hwnd, ID_ANIM, 110, None); }
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        // full-screen apps and games
+        let fs = self.s.hide_fullscreen && sys::foreground_fullscreen(self.hwnd);
+        if fs != self.hidden_fs { self.hidden_fs = fs; self.apply_visibility(); }
+        if let Some((_, t)) = &self.alert { if t.elapsed().as_secs() >= 6 { self.alert = None; self.update_pill_target(); } }
+        // timer
+        if self.timer.running {
+            if let Some(end) = self.timer.end_at {
+                let left = end.saturating_duration_since(Instant::now()).as_secs_f32().ceil() as u32;
+                self.timer.left = left;
+                if left == 0 {
+                    self.timer.running = false;
+                    if self.timer.mode == "Focus" { self.timer.sessions += 1; }
+                    let msg = if self.timer.mode == "Focus" { "Focus session done. Take a short break." } else { "Time is up" };
+                    self.notify("Asmo", msg);
+                    self.alert = Some((msg.to_string(), Instant::now()));
+                    self.timer.left = self.timer.total;
+                    self.update_pill_target();
+                }
+            }
+        }
+        if self.is_open() {
+            if self.tab == Tab::Controls { self.vol = sys::volume(); }
+            if self.tab == Tab::Settings { self.mem_mb = mem_mb(); }
+            self.render();
+        } else {
+            let t = self.pill_text();
+            if t != self.last_pill_text || self.timer.running { self.last_pill_text = t; self.render(); }
+        }
+        // faster ticks while lyrics are on screen
+        let fast = self.is_open() && self.tab == Tab::Music && self.m.playing;
+        unsafe { SetTimer(self.hwnd, ID_TICK, if fast { 250 } else { 1000 }, None); }
+    }
+
+    pub fn pill_text(&self) -> String {
+        if let Some((a, _)) = &self.alert { return a.clone(); }
+        if self.timer.running { return format!("{} · {}", self.timer.mode, fmt_dur(self.timer.left as f64)); }
+        if self.m.has() { return format!("{}{}", self.m.title, if self.m.playing { "" } else { " (paused)" }); }
+        clock_text(self.s.use24h, true)
+    }
+
+    fn apply_visibility(&mut self) {
+        unsafe {
+            if self.hidden_user || self.hidden_fs { let _ = ShowWindow(self.hwnd, SW_HIDE); }
+            else { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); self.render(); }
+        }
+    }
+
+    pub fn notify(&self, title: &str, body: &str) {
+        unsafe {
+            let mut nid = tray_data(self.hwnd);
+            nid.uFlags = NIF_INFO;
+            copy_w(&mut nid.szInfoTitle, title);
+            copy_w(&mut nid.szInfo, body);
+            nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
+    pub fn media_cmd(&mut self, c: Cmd) {
+        if let Cmd::Toggle = c { if let Ok(mut g) = self.media.lock() { g.playing = !g.playing; } }
+        let _ = self.media_tx.send(c);
+    }
+
+    pub fn fetch_weather(&self) {
+        if let (Some(lat), Some(lon)) = (self.s.lat, self.s.lon) {
+            let w = self.weather.clone();
+            let h = self.hwnd.0 as isize;
+            std::thread::spawn(move || {
+                if let Some(x) = net::weather(lat, lon) { if let Ok(mut g) = w.lock() { *g = Some(x); } }
+                unsafe { let _ = PostMessageW(HWND(h as _), WM_APP_REDRAW, WPARAM(0), LPARAM(0)); }
+            });
+        }
+    }
+    fn on_media(&mut self) {
+        self.m = self.media.lock().map(|g| g.clone()).unwrap_or_default();
+        if self.m.art_gen != self.art_gen {
+            self.art_gen = self.m.art_gen;
+            self.art = self.m.art.as_ref().and_then(|b| self.g.image(b, 300));
+        }
+        let key = self.m.key();
+        if self.s.lyrics && self.m.has() && key != self.lyr_key {
+            self.lyr_key = key.clone();
+            self.lyr_manual_until = None;
+            if let Ok(mut l) = self.lyrics.lock() { *l = (String::from("loading"), Lyrics::None); }
+            let (title, artist, dur) = (self.m.title.clone(), self.m.artist.clone(), self.m.duration);
+            let store = self.lyrics.clone();
+            let h = self.hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let l = net::lyrics(&title, &artist, dur);
+                if let Ok(mut g) = store.lock() { *g = (key, l); }
+                unsafe { let _ = PostMessageW(HWND(h as _), WM_APP_REDRAW, WPARAM(0), LPARAM(0)); }
+            });
+        }
+        self.update_pill_target();
+        // the closed pill's music bars run on a slow timer; make sure it is going when music plays
+        if !self.is_open() && self.m.playing { self.start_anim(); }
+        self.render();
+    }
+
+    // ------------------------------------------------------------ input
+    fn hit(&self, x: f32, y: f32) -> Option<Act> { self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a) }
+    fn to_dip(&self, l: LPARAM) -> (f32, f32) {
+        let x = (l.0 & 0xffff) as i16 as f32 / self.scale + self.view_x;
+        let y = ((l.0 >> 16) & 0xffff) as i16 as f32 / self.scale;
+        (x, y)
+    }
+    fn mouse_move(&mut self, l: LPARAM) {
+        if !self.tracking {
+            let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+            unsafe { let _ = TrackMouseEvent(&mut t); }
+            self.tracking = true;
+        }
+        unsafe { let _ = KillTimer(self.hwnd, ID_CLOSE); }
+        self.mouse = self.to_dip(l);
+        if !self.is_open() || self.open_to < 1.0 { self.open(); return; }
+        if let Some(d) = self.down { if d == Act::Volume || d == Act::Seek { self.drag(d); return; } }
+        let h = self.hit(self.mouse.0, self.mouse.1);
+        if h != self.hover { self.hover = h; self.render(); }
+    }
+    fn drag(&mut self, a: Act) {
+        if let Some((r, _)) = self.hits.iter().find(|(_, x)| *x == a) {
+            let f = ((self.mouse.0 - r.x) / r.w).clamp(0.0, 1.0);
+            match a {
+                Act::Volume => { sys::set_volume(f); self.vol = Some((f, self.vol.map(|v| v.1).unwrap_or(false))); }
+                Act::Seek => { if self.m.duration > 0.0 { if let Ok(mut g) = self.media.lock() { g.position = f as f64 * g.duration; g.updated_ms = media::now_ms(); } } }
+                _ => {}
+            }
+            self.render();
+        }
+    }
+    fn button_down(&mut self, l: LPARAM) {
+        self.mouse = self.to_dip(l);
+        self.down = self.hit(self.mouse.0, self.mouse.1);
+        if let Some(a @ (Act::Volume | Act::Seek)) = self.down { unsafe { SetCapture(self.hwnd); } self.drag(a); }
+    }
+    fn button_up(&mut self, l: LPARAM) {
+        self.mouse = self.to_dip(l);
+        let d = self.down.take();
+        unsafe { let _ = ReleaseCapture(); }
+        if d == Some(Act::Seek) { let p = self.media.lock().map(|g| g.position).unwrap_or(0.0); self.media_cmd(Cmd::Seek(p)); return; }
+        if d == Some(Act::Volume) { return; }
+        let h = self.hit(self.mouse.0, self.mouse.1);
+        if h.is_some() && h == d { self.act(h.unwrap()); }
+    }
+    fn wheel(&mut self, w: WPARAM) {
+        let delta = ((w.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
+        match self.hover {
+            Some(Act::Lyrics) => { self.lyr_offset -= delta * 40.0; self.lyr_manual_until = Some(Instant::now()); self.render(); }
+            Some(Act::Volume) | Some(Act::Mute) => { let v = self.vol.map(|v| v.0).unwrap_or(0.5) + delta * 0.02; sys::set_volume(v); self.vol = sys::volume(); self.render(); }
+            _ => {}
+        }
+    }
+
+    fn act(&mut self, a: Act) {
+        match a {
+            Act::Tab(t) => {
+                self.tab = t;
+                if t == Tab::Controls { self.vol = sys::volume(); }
+                if t == Tab::Settings { self.mem_mb = mem_mb(); }
+                self.lyr_manual_until = None;
+            }
+            Act::Media(0) => self.media_cmd(Cmd::Prev),
+            Act::Media(1) => self.media_cmd(Cmd::Toggle),
+            Act::Media(_) => self.media_cmd(Cmd::Next),
+            Act::Mute => { sys::toggle_mute(); self.vol = sys::volume(); }
+            Act::Tile(i) => self.tile(i),
+            Act::Search => {
+                self.close();
+                if let Some(q) = sys::prompt("Asmo", "Search the web", "", self.scale) {
+                    let url = if q.starts_with("http://") || q.starts_with("https://") { q } else { format!("https://www.google.com/search?q={}", net::enc(&q)) };
+                    sys::open(&url);
+                }
+            }
+            Act::City => {
+                self.close();
+                let cur = self.s.city.clone();
+                if let Some(name) = sys::prompt("Asmo", "Your city, for the weather", &cur, self.scale) {
+                    if let Some((label, lat, lon)) = net::geocode(&name) {
+                        self.s.city = label; self.s.lat = Some(lat); self.s.lon = Some(lon); self.save(); self.fetch_weather();
+                    } else {
+                        self.notify("Asmo", "City not found, or no internet connection.");
+                    }
+                }
+            }
+            Act::Toggle(0) => { self.s.use24h = !self.s.use24h; self.save(); }
+            Act::Toggle(1) => { self.s.lyrics = !self.s.lyrics; self.save(); self.lyr_key.clear(); self.on_media(); }
+            Act::Toggle(2) => { self.s.hide_fullscreen = !self.s.hide_fullscreen; self.save(); }
+            Act::Toggle(_) => { self.autostart = !self.autostart; sys::set_autostart(self.autostart); }
+            Act::Accent(i) => { self.s.accent = i; self.save(); }
+            Act::Preset(i) => {
+                let (m, mode) = [(25, "Focus"), (50, "Focus"), (5, "Break"), (15, "Break")][i.min(3)];
+                self.timer.preset = i; self.set_timer(m * 60, mode);
+            }
+            Act::TimerMinus => { self.timer.custom = self.timer.custom.saturating_sub(5).max(5); }
+            Act::TimerPlus => { self.timer.custom = (self.timer.custom + 5).min(600); }
+            Act::TimerSet => { self.timer.preset = 99; let m = self.timer.custom; self.set_timer(m * 60, "Timer"); }
+            Act::TimerStart => {
+                if self.timer.running { self.timer.running = false; self.timer.end_at = None; }
+                else { if self.timer.left == 0 { self.timer.left = self.timer.total; } self.timer.running = true; self.timer.end_at = Some(Instant::now() + std::time::Duration::from_secs(self.timer.left as u64)); }
+                self.update_pill_target();
+            }
+            Act::TimerReset => { let (t, m) = (self.timer.total, self.timer.mode); self.set_timer(t, m); }
+            Act::Seek | Act::Volume | Act::Lyrics => {}
+        }
+        self.render();
+    }
+    fn set_timer(&mut self, secs: u32, mode: &'static str) {
+        self.timer.running = false; self.timer.end_at = None; self.timer.total = secs; self.timer.left = secs; self.timer.mode = mode;
+        self.update_pill_target();
+    }
+    fn tile(&mut self, i: usize) {
+        match ui::TILES[i].1 {
+            "darkmode" => { let dark = sys::toggle_dark(); self.notify("Asmo", if dark { "Windows is now in dark mode" } else { "Windows is now in light mode" }); }
+            "lock" => sys::lock(),
+            "taskmgr" => sys::open("taskmgr.exe"),
+            "calc" => sys::open("calc.exe"),
+            "explorer" => sys::open("explorer.exe"),
+            uri => sys::open(uri),
+        }
+    }
+}
+
+pub fn fmt_dur(s: f64) -> String { let s = s.max(0.0) as u64; format!("{}:{:02}", s / 60, s % 60) }
+
+pub fn clock_text(h24: bool, ampm: bool) -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    if h24 { format!("{:02}:{:02}", t.wHour, t.wMinute) }
+    else {
+        let h = if t.wHour % 12 == 0 { 12 } else { t.wHour % 12 };
+        format!("{}:{:02}{}", h, t.wMinute, if ampm { if t.wHour < 12 { " AM" } else { " PM" } } else { "" })
+    }
+}
+
+fn mem_mb() -> f32 {
+    use windows::Win32::System::ProcessStatus::*;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
+        c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, c.cb).as_bool() {
+            return c.PrivateUsage as f32 / 1048576.0;
+        }
+    }
+    0.0
+}
+
+fn copy_w<const N: usize>(dst: &mut [u16; N], s: &str) {
+    let w: Vec<u16> = s.encode_utf16().take(N - 1).collect();
+    dst[..w.len()].copy_from_slice(&w);
+    dst[w.len()] = 0;
+}
+fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() }
+}
+unsafe fn add_tray(hwnd: HWND) {
+    let mut nid = tray_data(hwnd);
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = WM_APP_TRAY;
+    let inst = GetModuleHandleW(None).unwrap_or_default();
+    nid.hIcon = LoadImageW(inst, PCWSTR(1 as _), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR).map(|h| HICON(h.0)).unwrap_or_default();
+    copy_w(&mut nid.szTip, "Asmo");
+    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+}
+unsafe fn tray_menu(a: &mut App) {
+    let menu = CreatePopupMenu().unwrap_or_default();
+    let _ = AppendMenuW(menu, MF_STRING, 1, if a.hidden_user { w!("Show Asmo") } else { w!("Hide Asmo") });
+    let _ = AppendMenuW(menu, MF_STRING, 4, w!("Settings…"));
+    let _ = AppendMenuW(menu, MF_STRING | if a.autostart { MF_CHECKED } else { MF_UNCHECKED }, 2, w!("Start with Windows"));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING, 3, w!("Quit Asmo"));
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let _ = SetForegroundWindow(a.hwnd);
+    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, a.hwnd, None).0;
+    let _ = PostMessageW(a.hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+    let _ = DestroyMenu(menu);
+    match cmd {
+        1 => { a.hidden_user = !a.hidden_user; a.apply_visibility(); }
+        2 => { a.autostart = !a.autostart; sys::set_autostart(a.autostart); }
+        3 => { let _ = DestroyWindow(a.hwnd); }
+        4 => { a.hidden_user = false; a.apply_visibility(); a.tab = Tab::Settings; a.mem_mb = mem_mb(); a.open(); }
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let a = match app() { Some(a) if a.hwnd == h => a, _ => return DefWindowProcW(h, msg, w, l) };
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => a.mouse_move(l),
+        WM_MOUSELEAVE => { a.tracking = false; if a.down.is_none() { SetTimer(h, ID_CLOSE, 350, None); } if a.hover.take().is_some() { a.render(); } }
+        WM_LBUTTONDOWN => a.button_down(l),
+        WM_LBUTTONUP => a.button_up(l),
+        WM_MOUSEWHEEL => a.wheel(w),
+        WM_TIMER => match w.0 {
+            ID_ANIM => a.anim_step(),
+            ID_TICK => a.tick(),
+            ID_CLOSE => { let _ = KillTimer(h, ID_CLOSE); a.close(); }
+            ID_WEATHER => a.fetch_weather(),
+            _ => {}
+        },
+        WM_APP_MEDIA => a.on_media(),
+        WM_APP_REDRAW => a.render(),
+        WM_APP_TRAY => match (l.0 & 0xffff) as u32 {
+            WM_LBUTTONUP => { a.hidden_user = !a.hidden_user; a.apply_visibility(); }
+            WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(a),
+            _ => {}
+        },
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => { a.place(); a.render(); }
+        WM_DESTROY => {
+            let nid = tray_data(h);
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            PostQuitMessage(0);
+        }
+        m if m == a.tray_msg && m != 0 => add_tray(h),   // Explorer restarted: put the tray icon back
+        _ => return DefWindowProcW(h, msg, w, l),
+    }
+    LRESULT(0)
+}
+
+fn main() -> Result<()> {
+    unsafe {
+        let _single = CreateMutexW(None, true, w!("Local\\AsmoNativeSingleInstance"));
+        if GetLastError() == ERROR_ALREADY_EXISTS { return Ok(()); }
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+
+        let inst = GetModuleHandleW(None)?;
+        let cls = w!("AsmoNotch");
+        let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: cls, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls, w!("Asmo"), WS_POPUP, 0, 0, 10, 10, None, None, inst, None)?;
+
+        let media = Arc::new(Mutex::new(Media::default()));
+        let (tx, rx) = channel();
+        let s = load_settings();
+        let mut a = Box::new(App {
+            hwnd, g: Gfx::new()?, scale: 1.0, mon: RECT::default(), s,
+            media: media.clone(), media_tx: tx, m: Media::default(), art: None, art_gen: 0,
+            weather: Arc::new(Mutex::new(None)), lyrics: Arc::new(Mutex::new((String::new(), Lyrics::None))), lyr_key: String::new(), lyr_offset: 0.0, lyr_manual_until: None, lyr_heights: (String::new(), 0.0, Vec::new()),
+            tab: Tab::Home, open_from: 0.0, open_to: 0.0, open_t: 0.0, anim_start: Instant::now(),
+            pill_w: 200.0, pill_h: 34.0, pill_from: (200.0, 34.0), pill_target: (200.0, 34.0), pill_anim_start: Instant::now(),
+            hits: Vec::new(), hover: None, mouse: (0.0, 0.0), down: None, tracking: false,
+            timer: Timer { total: 1500, left: 1500, running: false, end_at: None, mode: "Focus", sessions: 0, preset: 0, custom: 30 },
+            vol: None, alert: None, hidden_user: false, hidden_fs: false, last_pill_text: String::new(), view_x: 0.0,
+            autostart: sys::autostart(), tray_msg: RegisterWindowMessageW(w!("TaskbarCreated")), mem_mb: 0.0, bars_t: 0.0,
+        });
+        a.place();
+        APP = Some(a);
+        let a = app().unwrap();
+        media::spawn(media, rx, hwnd.0 as isize, WM_APP_MEDIA);
+        add_tray(hwnd);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        a.render();
+        a.fetch_weather();
+        SetTimer(hwnd, ID_TICK, 1000, None);
+        SetTimer(hwnd, ID_WEATHER, 20 * 60 * 1000, None);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        #[allow(static_mut_refs)]
+        { APP = None; }
+        CoUninitialize();
+    }
+    Ok(())
+}
