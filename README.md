@@ -2,17 +2,17 @@
 
 This repository has two versions of Asmo:
 
-| | Asmo 2.1 (native) — `native/` | Asmo 1.1 (Electron) — root folder |
+| | Asmo 2.2 (native) — `native/` | Asmo 1.1 (Electron) — root folder |
 |---|---|---|
-| Download size | about 360 KB | about 110 MB |
+| Download size | about 410 KB | about 110 MB |
 | Memory | aimed at 15–30 MB | about 150–300 MB |
 | Built with | Rust, Direct2D, DirectWrite, WinRT | Electron (HTML/JS) |
-| Features so far | Clock, weather, music with synced lyrics, calendar and reminders, focus timer, clipboard history, file shelf with drag and drop, phone transfer over Wi-Fi, quick settings, tray, hide in full screen | All of those, plus the dock |
+| Features | Notch (clock, weather, music with synced lyrics, calendar and reminders, focus timer, clipboard history, file shelf, phone transfer, quick settings) and the dock (live window previews, folder stacks, pins, Recycle Bin, keeps maximized windows above it) | The same notch and dock, with still-image previews |
 
-The native version is being built in stages. The dock comes next.
+The native version now has everything the Electron version has.
 
-## Asmo 2.1 (native)
-Download `Asmo-2.1.0-win.zip`, put **Asmo.exe** in a folder you'll keep, and double-click it. There's no installer and nothing else to install. Settings shows how much memory Asmo is using.
+## Asmo 2.2 (native)
+Download `Asmo-2.2.0-win.zip`, put **Asmo.exe** in a folder you'll keep, and double-click it. There's no installer and nothing else to install. Settings shows how much memory Asmo is using.
 
 Build it from Linux or Windows with Rust:
 ```

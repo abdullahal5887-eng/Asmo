@@ -3,6 +3,7 @@
 mod clip;
 mod data;
 mod dnd;
+mod dock;
 mod gfx;
 mod media;
 mod net;
@@ -58,9 +59,16 @@ pub struct Settings {
     pub hide_fullscreen: bool,
     pub phone: bool,
     pub accent: usize,
+    pub dock: bool,
+    pub hide_taskbar: bool,
+    pub dock_size: u32,
+    pub dock_magnify: bool,
+    pub dock_reserve: bool,
+    /// the taskbar's own setting before Asmo hid it, so it can be put back
+    pub tb_orig: Option<u32>,
 }
 impl Default for Settings {
-    fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, phone: true, accent: 0 } }
+    fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, phone: true, accent: 0, dock: true, hide_taskbar: true, dock_size: 48, dock_magnify: true, dock_reserve: true, tb_orig: None } }
 }
 fn settings_path() -> std::path::PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
@@ -80,6 +88,7 @@ pub enum Act {
     CalPrev, CalNext, CalDay(u32, u32, u32), RemAdd, RemToggle(u64), RemDel(u64),
     ClipCopy(u64), ClipDel(u64), ClipClear, ClipList,
     ShelfOpen(u64), ShelfDel(u64), ShelfClear, ShelfReceived, ShelfList,
+    DockToggle(u8), DockSize(u32),
 }
 
 pub struct Timer { pub total: u32, pub left: u32, pub running: bool, pub end_at: Option<Instant>, pub mode: &'static str, pub sessions: u32, pub preset: usize, pub custom: u32 }
@@ -140,6 +149,7 @@ pub struct App {
     pub ignore_clip: u8,
     pub flash: Option<(u64, Instant)>,
     pub press: Option<(u64, f32, f32)>,
+    pub dock: Option<Box<dock::Dock>>,
 }
 
 static mut APP: Option<Box<App>> = None;
@@ -297,6 +307,7 @@ impl App {
 
     fn apply_visibility(&mut self) {
         unsafe {
+            if let Some(d) = &self.dock { d.show(!(self.hidden_user || self.hidden_fs)); }
             if self.hidden_user || self.hidden_fs { let _ = ShowWindow(self.hwnd, SW_HIDE); }
             else { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); self.render(); }
         }
@@ -496,7 +507,12 @@ impl App {
             Act::ShelfClear => { self.d.shelf.clear(); self.shelf_scroll = 0.0; self.d.save(); self.sync_phone(); }
             Act::ShelfReceived => { let dir = phone::received_dir(); let _ = std::fs::create_dir_all(&dir); sys::open(&dir.display().to_string()); }
             Act::ClipList | Act::ShelfList => {}
-            Act::Accent(i) => { self.s.accent = i; self.save(); }
+            Act::DockToggle(0) => { self.s.dock = !self.s.dock; self.save(); self.apply_dock(); }
+            Act::DockToggle(1) => { self.s.hide_taskbar = !self.s.hide_taskbar; self.save(); self.apply_taskbar(); }
+            Act::DockToggle(2) => { self.s.dock_magnify = !self.s.dock_magnify; self.save(); self.dock_render(); }
+            Act::DockToggle(_) => { self.s.dock_reserve = !self.s.dock_reserve; self.save(); self.dock_render(); }
+            Act::DockSize(n) => { self.s.dock_size = n; self.save(); self.dock_render(); }
+            Act::Accent(i) => { self.s.accent = i; self.save(); self.dock_render(); }
             Act::Preset(i) => {
                 let (m, mode) = [(25, "Focus"), (50, "Focus"), (5, "Break"), (15, "Break")][i.min(3)];
                 self.timer.preset = i; self.set_timer(m * 60, mode);
@@ -514,6 +530,62 @@ impl App {
         }
         self.render();
     }
+    // ------------------------------------------------------------ dock
+    pub fn apply_dock(&mut self) {
+        if self.s.dock && self.dock.is_none() {
+            if !self.d.pins_ready { let mut id = self.d.next_id; self.d.pins = dock::default_pins(&mut id); self.d.next_id = id; self.d.pins_ready = true; self.d.save(); }
+            let inst: HINSTANCE = unsafe { GetModuleHandleW(None).map(|m| m.into()).unwrap_or_default() };
+            if let Ok(d) = dock::Dock::new(inst) { self.dock = Some(Box::new(d)); }
+            self.dock_render();
+        } else if !self.s.dock {
+            if let Some(mut d) = self.dock.take() { d.destroy(); }
+        }
+        self.apply_taskbar();
+    }
+    /// Auto-hide the Windows taskbar while the dock is on; put it back otherwise.
+    pub fn apply_taskbar(&mut self) {
+        let want = self.s.dock && self.s.hide_taskbar;
+        if want {
+            if self.s.tb_orig.is_none() { self.s.tb_orig = Some(dock::taskbar_state()); self.save(); }
+            dock::set_taskbar_state(self.s.tb_orig.unwrap_or(0) | dock::ABS_AUTOHIDE);
+        } else if let Some(orig) = self.s.tb_orig.take() {
+            dock::set_taskbar_state(orig);
+            self.save();
+        }
+    }
+    pub fn dock_render(&mut self) {
+        let (s, pins, ac) = (self.s.clone(), self.d.pins.clone(), self.accent());
+        if self.hidden_user || self.hidden_fs { return; }
+        if let Some(d) = self.dock.as_mut() { d.render(&s, &pins, ac); }
+    }
+    fn dock_act(&mut self, a: dock::DockAct) {
+        match a {
+            dock::DockAct::PinPaths(paths) => {
+                for p in paths {
+                    if self.d.pins.iter().any(|x| x.path.eq_ignore_ascii_case(&p)) { continue; }
+                    let dir = std::path::Path::new(&p).is_dir();
+                    let name = std::path::Path::new(&p).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.clone());
+                    let id = self.d.id();
+                    self.d.pins.push(data::Pin { id, kind: if dir { 1 } else { 0 }, path: p, name });
+                }
+            }
+            dock::DockAct::PinExe(exe, name) => {
+                if !self.d.pins.iter().any(|x| x.path.eq_ignore_ascii_case(&exe)) { let id = self.d.id(); self.d.pins.push(data::Pin { id, kind: 0, path: exe, name }); }
+            }
+            dock::DockAct::Unpin(id) => self.d.pins.retain(|p| p.id != id),
+            dock::DockAct::Move(id, to) => {
+                if let Some(i) = self.d.pins.iter().position(|p| p.id == id) {
+                    let p = self.d.pins.remove(i);
+                    let to = if to > i { to - 1 } else { to };
+                    self.d.pins.insert(to.min(self.d.pins.len()), p);
+                }
+            }
+            dock::DockAct::OpenSettings => { self.hidden_user = false; self.apply_visibility(); self.tab = Tab::Settings; self.mem_mb = mem_mb(); self.open(); return; }
+        }
+        self.d.save();
+        self.dock_render();
+    }
+
     pub fn sync_phone(&self) {
         if let Ok(mut v) = self.phone.view.lock() {
             v.shelf = self.d.shelf.iter().map(|f| (f.id, f.path.clone(), f.name.clone(), f.size)).collect();
@@ -686,14 +758,60 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(a),
             _ => {}
         },
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => { a.place(); a.render(); }
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => { a.place(); a.render(); if let Some(d) = a.dock.as_mut() { d.place(); } a.dock_render(); }
+        WM_ENDSESSION => { if let Some(mut d) = a.dock.take() { d.destroy(); } if let Some(orig) = a.s.tb_orig.take() { dock::set_taskbar_state(orig); a.save(); } }
         WM_DESTROY => {
+            if let Some(mut d) = a.dock.take() { d.destroy(); }
+            if let Some(orig) = a.s.tb_orig.take() { dock::set_taskbar_state(orig); a.save(); }
             let _ = windows::Win32::System::Ole::RevokeDragDrop(h);
             let nid = tray_data(h);
             let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             PostQuitMessage(0);
         }
         m if m == a.tray_msg && m != 0 => add_tray(h),   // Explorer restarted: put the tray icon back
+        _ => return DefWindowProcW(h, msg, w, l),
+    }
+    LRESULT(0)
+}
+
+pub unsafe extern "system" fn dock_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let a = match app() { Some(a) => a, None => return DefWindowProcW(h, msg, w, l) };
+    if a.dock.as_ref().map(|d| d.hwnd != h).unwrap_or(true) { return DefWindowProcW(h, msg, w, l); }
+    let pins = a.d.pins.clone();
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => { if a.dock.as_mut().unwrap().mouse_move(l) { a.dock_render(); } }
+        WM_MOUSELEAVE => { a.dock.as_mut().unwrap().mouse_leave(); a.dock_render(); }
+        WM_LBUTTONDOWN => a.dock.as_mut().unwrap().button_down(l),
+        WM_LBUTTONUP => { let r = a.dock.as_mut().unwrap().button_up(l, &pins); match r { Some(x) => a.dock_act(x), None => a.dock_render() } }
+        WM_MBUTTONUP => a.dock.as_mut().unwrap().middle_click(l, &pins),
+        WM_RBUTTONUP => { let r = a.dock.as_mut().unwrap().context_menu(l, &pins); if let Some(x) = r { a.dock_act(x); } }
+        WM_TIMER => match w.0 {
+            dock::ID_SCAN => { let _ = KillTimer(h, dock::ID_SCAN); if a.dock.as_mut().unwrap().scan(false) { a.dock_render(); a.dock.as_mut().unwrap().after_scan(&pins); } }
+            dock::ID_POLL => { if a.dock.as_mut().unwrap().scan(true) { a.dock_render(); a.dock.as_mut().unwrap().after_scan(&pins); } }
+            dock::ID_HOVER => { a.dock.as_mut().unwrap().hover_timer(); a.dock_render(); }
+            dock::ID_POPCLOSE => { a.dock.as_mut().unwrap().popclose_timer(); a.dock_render(); }
+            _ => {}
+        },
+        dock::WM_APP_DOCKSCAN => { SetTimer(h, dock::ID_SCAN, 120, None); }
+        dock::WM_APP_DOCKDROP => { let p = a.dock.as_ref().unwrap().take_drops(); if !p.is_empty() { a.dock_act(dock::DockAct::PinPaths(p)); } }
+        dock::WM_APP_APPBAR => { if w.0 as u32 == ABN_POSCHANGED as u32 { a.dock.as_mut().unwrap().appbar_changed(); a.dock_render(); } }
+        _ => return DefWindowProcW(h, msg, w, l),
+    }
+    LRESULT(0)
+}
+
+pub unsafe extern "system" fn popup_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let a = match app() { Some(a) => a, None => return DefWindowProcW(h, msg, w, l) };
+    if a.dock.as_ref().map(|d| d.popup != h).unwrap_or(true) { return DefWindowProcW(h, msg, w, l); }
+    let pins = a.d.pins.clone();
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_PAINT => a.dock.as_ref().unwrap().paint_popup(),
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_MOUSEMOVE => a.dock.as_mut().unwrap().popup_move(l, &pins),
+        WM_MOUSELEAVE => a.dock.as_mut().unwrap().popup_leave(),
+        WM_LBUTTONUP => { a.dock.as_mut().unwrap().popup_click(l, &pins); a.dock_render(); }
         _ => return DefWindowProcW(h, msg, w, l),
     }
     LRESULT(0)
@@ -727,7 +845,7 @@ fn main() -> Result<()> {
             autostart: sys::autostart(), tray_msg: RegisterWindowMessageW(w!("TaskbarCreated")), mem_mb: 0.0, bars_t: 0.0,
             d: data::Data::load(), cal_month: (0, 0), cal_sel: (0, 0, 0), clip_scroll: 0.0, shelf_scroll: 0.0,
             icons: std::collections::HashMap::new(), drops: Arc::new(Mutex::new(Vec::new())), phone: phone::Phone::new(), qr: None,
-            ignore_clip: 0, flash: None, press: None,
+            ignore_clip: 0, flash: None, press: None, dock: None,
         });
         a.place();
         APP = Some(a);
@@ -737,6 +855,7 @@ fn main() -> Result<()> {
         clip::listen(hwnd);
         dnd::register(hwnd, WM_APP_DROP, a.drops.clone());
         if a.s.phone { a.phone.start(hwnd, WM_APP_PHONE); }
+        a.apply_dock();
         a.sync_phone();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         a.render();

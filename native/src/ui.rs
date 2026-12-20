@@ -384,17 +384,18 @@ impl App {
         let ac = C::rgb(self.accent());
         self.g.text("SETTINGS", R::new(v.x, v.y, 200.0, 16.0), 11.0, 600, MUTED, Align::Left);
         let mut y = v.y + 28.0;
-        self.g.text("Weather city", R::new(v.x, y, 200.0, 20.0), 13.0, 400, TEXT, Align::Left);
+        self.g.text("City", R::new(v.x, y, 60.0, 20.0), 13.0, 400, TEXT, Align::Left);
         let city = if self.s.city.is_empty() { "Not set".to_string() } else { self.s.city.clone() };
-        self.g.text(&city, R::new(v.x + 110.0, y, 260.0, 20.0), 13.0, 400, MUTED, Align::Left);
-        let b = R::new(v.x + 380.0, y - 6.0, 90.0, 30.0);
+        self.g.text(&city, R::new(v.x + 44.0, y, 160.0, 20.0), 13.0, 400, MUTED, Align::Left);
+        let b = R::new(v.x + 210.0, y - 6.0, 80.0, 30.0);
         self.g.rrect(b, 9.0, if self.hovered(Act::City) { LINE } else { CARD2 });
         self.g.text("Change…", b, 12.5, 500, TEXT, Align::Center);
         self.hit_add(b, Act::City);
         y += 40.0;
-        let toggles = [(0u8, "24-hour clock", self.s.use24h), (1, "Show lyrics (from lrclib.net)", self.s.lyrics), (2, "Hide while a full-screen app or game is open", self.s.hide_fullscreen), (3, "Start with Windows", self.autostart), (4, "Phone transfer over Wi-Fi", self.s.phone)];
+        let toggles = [(0u8, "24-hour clock", self.s.use24h), (1, "Lyrics (from lrclib.net)", self.s.lyrics), (2, "Hide in full screen", self.s.hide_fullscreen), (3, "Start with Windows", self.autostart), (4, "Phone transfer (Wi-Fi)", self.s.phone)];
+        let top = y;
         for (id, label, on) in toggles {
-            let row = R::new(v.x, y, 470.0, 30.0);
+            let row = R::new(v.x, y, 290.0, 30.0);
             let a = Act::Toggle(id);
             if self.hovered(a) { self.g.rrect(R::new(row.x - 6.0, row.y, row.w + 12.0, row.h), 8.0, CARD); }
             let sw = R::new(row.x, row.cy() - 10.0, 36.0, 20.0);
@@ -403,6 +404,34 @@ impl App {
             self.g.text(label, R::new(row.x + 48.0, row.y, row.w - 48.0, row.h), 13.0, 400, TEXT, Align::Left);
             self.hit_add(row, a);
             y += 34.0;
+        }
+        // the dock, in the right-hand column
+        let dx = v.x + 318.0;
+        let mut dy = top - 40.0;
+        self.g.text("DOCK", R::new(dx, dy + 4.0, 200.0, 16.0), 11.0, 600, MUTED, Align::Left);
+        dy += 32.0;
+        let dock_rows = [(0u8, "Show the dock", self.s.dock), (1, "Hide the Windows taskbar", self.s.hide_taskbar), (2, "Grow icons under the mouse", self.s.dock_magnify), (3, "Keep windows above the dock", self.s.dock_reserve)];
+        for (id, label, on) in dock_rows {
+            let row = R::new(dx, dy, v.right() - dx, 30.0);
+            let a = Act::DockToggle(id);
+            let enabled = id == 0 || self.s.dock;
+            if self.hovered(a) && enabled { self.g.rrect(R::new(row.x - 6.0, row.y, row.w + 12.0, row.h), 8.0, CARD); }
+            let sw = R::new(row.x, row.cy() - 10.0, 36.0, 20.0);
+            let k = if enabled { 1.0 } else { 0.4 };
+            self.g.rrect(sw, 10.0, if on { ac.a(k) } else { CARD2 });
+            self.g.circle(if on { sw.right() - 10.0 } else { sw.x + 10.0 }, sw.cy(), 7.0, if on { C::rgb(0x111111) } else { MUTED.a(k) });
+            self.g.text(label, R::new(row.x + 48.0, row.y, row.w - 48.0, row.h), 13.0, 400, TEXT.a(k), Align::Left);
+            if enabled { self.hit_add(row, a); }
+            dy += 34.0;
+        }
+        self.g.text("Icon size", R::new(dx, dy + 4.0, 100.0, 20.0), 13.0, 400, if self.s.dock { TEXT } else { DIM }, Align::Left);
+        for (i, (n, label)) in [(40u32, "S"), (48, "M"), (56, "L"), (64, "XL")].iter().enumerate() {
+            let b = R::new(dx + 80.0 + i as f32 * 48.0, dy, 42.0, 28.0);
+            let a = Act::DockSize(*n);
+            self.g.rrect(b, 8.0, if self.hovered(a) { LINE } else { CARD2 });
+            if self.s.dock_size == *n { self.g.rrect_line(b.inset(1.0), 7.0, ac, 2.0); }
+            self.g.text(label, b, 12.0, 600, TEXT, Align::Center);
+            if self.s.dock { self.hit_add(b, a); }
         }
         y += 4.0;
         self.g.text("Accent colour", R::new(v.x, y, 200.0, 20.0), 13.0, 400, TEXT, Align::Left);
@@ -413,7 +442,7 @@ impl App {
             self.g.circle(x, y + 13.0, 13.0, C::rgb(*c));
             self.hit_add(R::new(x - 14.0, y - 1.0, 28.0, 28.0), Act::Accent(i));
         }
-        let about = format!("Asmo 2.1 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
+        let about = format!("Asmo 2.2 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
         self.g.text(&about, R::new(v.x, v.bottom() - 20.0, v.w, 18.0), 12.0, 400, MUTED, Align::Left);
     }
 }
@@ -627,11 +656,11 @@ fn bars(a: &mut App, x: f32, cy: f32, playing: bool, c: C) {
 }
 
 // ============================================================ line icons on a 24x24 grid
-pub fn icon(a: &mut App, name: &str, x: f32, y: f32, size: f32, c: C) {
+pub fn icon(a: &mut App, name: &str, x: f32, y: f32, size: f32, c: C) { icon_g(&a.g, name, x, y, size, c) }
+pub fn icon_g(g: &crate::gfx::Gfx, name: &str, x: f32, y: f32, size: f32, c: C) {
     let k = size / 24.0;
     let p = |px: f32, py: f32| (x + px * k, y + py * k);
     let w = 1.9 * k.max(0.75);
-    let g = &a.g;
     match name {
         "home" => { g.poly(&[p(4.0, 11.0), p(12.0, 4.0), p(20.0, 11.0)], c, w); g.poly(&[p(6.0, 10.0), p(6.0, 20.0), p(18.0, 20.0), p(18.0, 10.0)], c, w); }
         "music" => { g.poly(&[p(9.0, 18.0), p(9.0, 6.0), p(20.0, 4.0), p(20.0, 16.0)], c, w); let (cx, cy) = p(6.0, 18.0); g.ring(cx, cy, 3.0 * k, c, w); let (cx, cy) = p(17.0, 16.0); g.ring(cx, cy, 3.0 * k, c, w); }
@@ -652,6 +681,16 @@ pub fn icon(a: &mut App, name: &str, x: f32, y: f32, size: f32, c: C) {
         "clipboard" => {
             g.rrect_line(crate::gfx::R::new(x + 6.0 * k, y + 4.0 * k, 12.0 * k, 17.0 * k), 2.0 * k, c, w);
             g.poly(&[p(9.0, 4.0), p(9.0, 3.0), p(15.0, 3.0), p(15.0, 4.0)], c, w); g.poly(&[p(9.0, 10.0), p(15.0, 10.0)], c, w); g.poly(&[p(9.0, 14.0), p(15.0, 14.0)], c, w);
+        }
+        "start" => {
+            for (px, py) in [(3.0, 3.0), (13.0, 3.0), (3.0, 13.0)] { g.rrect_line(crate::gfx::R::new(x + px * k, y + py * k, 8.0 * k, 8.0 * k), 2.5 * k, c, w); }
+            let (cx, cy) = p(17.0, 17.0); g.ring(cx, cy, 4.0 * k, c, w);
+        }
+        "bin" | "binfull" => {
+            g.poly(&[p(4.0, 7.0), p(20.0, 7.0)], c, w); g.poly(&[p(9.0, 7.0), p(9.0, 4.0), p(15.0, 4.0), p(15.0, 7.0)], c, w);
+            g.poly(&[p(6.0, 7.0), p(7.0, 20.0), p(17.0, 20.0), p(18.0, 7.0)], c, w);
+            if name == "binfull" { g.fill_poly(&[p(7.6, 11.0), p(16.4, 11.0), p(15.9, 18.5), p(8.1, 18.5)], c.a(0.55)); }
+            else { g.poly(&[p(10.0, 11.0), p(10.0, 17.0)], c, w); g.poly(&[p(14.0, 11.0), p(14.0, 17.0)], c, w); }
         }
         "search" => { let (cx, cy) = p(10.5, 10.5); g.ring(cx, cy, 6.5 * k, c, w); g.poly(&[p(15.5, 15.5), p(20.0, 20.0)], c, w); }
         "prev" => { g.poly(&[p(6.0, 5.0), p(6.0, 19.0)], c, w * 1.2); g.fill_poly(&[p(19.0, 5.0), p(8.5, 12.0), p(19.0, 19.0)], c); }

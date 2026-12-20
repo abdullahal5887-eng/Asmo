@@ -10,9 +10,15 @@ pub struct Clip { pub id: u64, pub text: String, pub time: i64 }
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ShelfItem { pub id: u64, pub path: String, pub name: String, pub size: Option<u64>, pub dir: bool }
 
+/// A dock pin. kind: 0 = app or file, 1 = folder (opens as a stack), 2 = a settings link (ms-settings:)
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Pin { pub id: u64, pub kind: u8, pub path: String, pub name: String }
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Data {
+    pub pins: Vec<Pin>,
+    pub pins_ready: bool,
     pub reminders: Vec<Reminder>,
     pub clipboard: Vec<Clip>,
     pub shelf: Vec<ShelfItem>,

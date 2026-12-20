@@ -1,6 +1,6 @@
 [package]
 name = "asmo"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 description = "Asmo - a dynamic notch for Windows (native)"
 
@@ -26,7 +26,7 @@ features = [
   "Win32_Networking_WinHttp", "Win32_System_SystemInformation", "Win32_System_ProcessStatus",
   "Win32_Storage_FileSystem", "Win32_Security",
   "implement", "Win32_System_Ole", "Win32_System_DataExchange", "Win32_System_Memory",
-  "Win32_System_SystemServices", "Win32_UI_Shell_Common", "Win32_System_Com_StructuredStorage"
+  "Win32_System_SystemServices", "Win32_UI_Shell_Common", "Win32_System_Com_StructuredStorage", "Win32_UI_Accessibility"
 ]
 
 [build-dependencies]

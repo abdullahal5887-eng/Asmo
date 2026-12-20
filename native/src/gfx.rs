@@ -128,6 +128,11 @@ impl Gfx {
         ReleaseDC(None, screen);
     }
 
+    /// Copy the bitmap into a normal (non-layered) window's DC, for WM_PAINT.
+    pub unsafe fn blit(&self, hdc: HDC) {
+        let _ = BitBlt(hdc, 0, 0, self.px_w, self.px_h, self.mem_dc, 0, 0, SRCCOPY);
+    }
+
     // ------------------------------------------------------------ shapes
     fn set(&self, c: C) { unsafe { self.brush.SetColor(&c.a(self.alpha).d2()); } }
     pub fn translate(&self, dx: f32, dy: f32) {
