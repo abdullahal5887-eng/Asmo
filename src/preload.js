@@ -39,6 +39,23 @@ contextBridge.exposeInMainWorld('asmo', {
   shelfDrag: (id) => ipcRenderer.send('shelf-drag', id),
   fileIcon: (p) => ipcRenderer.invoke('file-icon', p),
 
+  // dock
+  onWindows: (fn) => ipcRenderer.on('windows', (_e, w) => fn(w)),
+  dockState: () => ipcRenderer.invoke('dock-state'),
+  dockShape: (rects) => ipcRenderer.send('dock-shape', rects),
+  dockCmd: (cmd) => ipcRenderer.send('dock-cmd', cmd),
+  dockTargets: () => ipcRenderer.invoke('dock-targets'),
+  dockLaunch: (id) => ipcRenderer.invoke('dock-launch', id),
+  dockLaunchExe: (exe) => ipcRenderer.invoke('dock-launch-exe', exe),
+  dockOpenPath: (p) => ipcRenderer.invoke('dock-open-path', p),
+  dockBin: () => ipcRenderer.invoke('dock-bin'),
+  dockPinFiles: (files, at) => ipcRenderer.invoke('dock-pin-paths', Array.from(files).map(f => webUtils.getPathForFile(f)).filter(Boolean), at),
+  dockMove: (id, to) => ipcRenderer.invoke('dock-move', id, to),
+  dockIcon: (p) => ipcRenderer.invoke('dock-icon', p),
+  dockThumbs: (hwnds) => ipcRenderer.invoke('dock-thumbs', hwnds),
+  dockFolder: (dir) => ipcRenderer.invoke('dock-folder', dir),
+  dockMenu: (info) => ipcRenderer.send('dock-menu', info),
+
   phoneInfo: () => ipcRenderer.invoke('phone-info'),
   openReceived: () => ipcRenderer.invoke('open-received')
 });

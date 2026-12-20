@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>Asmo Dock</title>
+<link rel="stylesheet" href="dock.css">
+</head>
+<body>
+  <div id="pop" class="pop"></div>
+  <div id="tip" class="tip"></div>
+  <div id="bar" class="bar">
+    <button class="tile start" id="startBtn" title="Start">
+      <span class="ic start-ic"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2.5"/><rect x="13" y="3" width="8" height="8" rx="2.5"/><rect x="3" y="13" width="8" height="8" rx="2.5"/><circle cx="17" cy="17" r="4"/></svg></span>
+    </button>
+    <div class="sep"></div>
+    <div id="apps" class="apps"></div>
+    <div class="sep" id="runSep"></div>
+    <div id="running" class="apps"></div>
+    <div class="sep"></div>
+    <button class="tile" id="binBtn" title="Recycle Bin">
+      <span class="ic bin-ic"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></span>
+    </button>
+  </div>
+<script src="dock.js"></script>
+</body>
+</html>

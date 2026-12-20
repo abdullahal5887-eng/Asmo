@@ -1,7 +1,7 @@
 {
   "name": "asmo",
   "productName": "Asmo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Asmo - a dynamic notch for Windows",
   "main": "src/main.js",
   "author": "Asmo",

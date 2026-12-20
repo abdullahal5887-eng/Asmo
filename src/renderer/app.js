@@ -394,6 +394,9 @@ async function renderSettings() {
   $('#setCity').value = s.city || '';
   $('#set24').checked = !!s.use24h; $('#setLyrics').checked = s.lyrics !== false; $('#setFs').checked = s.hideInFullscreen !== false; $('#setPhone').checked = s.phoneTransfer !== false;
   $('#setLogin').checked = await api.getLogin();
+  $('#setDock').checked = s.dock !== false; $('#setHideTb').checked = s.hideTaskbar !== false; $('#setMag').checked = s.dockMagnify !== false;
+  $('#setHideTb').disabled = $('#setMag').disabled = !$('#setDock').checked;
+  $$('#setSize .chip').forEach(c => c.classList.toggle('on', +c.dataset.s === (s.dockSize || 48)));
   $('#swatches').innerHTML = ACCENTS.map(c => `<button type="button" data-c="${c}" style="background:${c}" class="${c === s.accent ? 'on' : ''}"></button>`).join('');
 }
 $('#swatches').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) api.saveSettings({ accent: b.dataset.c }).then(renderSettings); });
@@ -402,6 +405,10 @@ $('#setLyrics').onchange = e => api.saveSettings({ lyrics: e.target.checked });
 $('#setFs').onchange = e => api.saveSettings({ hideInFullscreen: e.target.checked });
 $('#setPhone').onchange = e => api.saveSettings({ phoneTransfer: e.target.checked });
 $('#setLogin').onchange = e => api.setLogin(e.target.checked);
+$('#setDock').onchange = e => api.saveSettings({ dock: e.target.checked }).then(renderSettings);
+$('#setHideTb').onchange = e => api.saveSettings({ hideTaskbar: e.target.checked });
+$('#setMag').onchange = e => api.saveSettings({ dockMagnify: e.target.checked });
+$('#setSize').addEventListener('click', e => { const c = e.target.closest('[data-s]'); if (c) api.saveSettings({ dockSize: +c.dataset.s }).then(renderSettings); });
 api.onLogin(v => { $('#setLogin').checked = v; });
 async function findCity() {
   const name = $('#setCity').value.trim(); if (!name) return;

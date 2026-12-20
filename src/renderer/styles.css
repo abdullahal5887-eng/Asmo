@@ -196,7 +196,10 @@ input[type=time]::-webkit-calendar-picker-indicator { filter: invert(1); opacity
 .tile:hover { background: var(--card2); }
 
 /* ------------------------------------------------ settings */
-.settings { display: flex; flex-direction: column; gap: 12px; max-width: 440px; }
+.settings { display: flex; flex-direction: column; gap: 12px; max-width: 470px; }
+#view-settings { overflow-y: auto; }
+#view-settings::-webkit-scrollbar { width: 6px; } #view-settings::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
+.chips.sizes { display: grid; grid-template-columns: repeat(4, auto); justify-content: start; }
 .settings label { display: flex; flex-direction: column; gap: 6px; }
 .settings label.check { flex-direction: row; align-items: center; gap: 10px; cursor: pointer; }
 .settings input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }

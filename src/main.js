@@ -15,6 +15,8 @@ if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 app.setAppUserModelId('app.asmo.notch');
 
 let win = null;
+let dock = null;
+let lastWindows = { fg: -1, list: [] };
 let tray = null;
 let helper = null;
 let lastState = { fullscreen: false, volume: null, muted: null, media: null };
@@ -24,10 +26,12 @@ let hiddenByFullscreen = false;
 // ---------------------------------------------------------------- storage
 const dataFile = () => path.join(app.getPath('userData'), 'asmo-data.json');
 const defaults = {
-  settings: { city: '', lat: null, lon: null, use24h: false, phoneTransfer: true, hideInFullscreen: true, lyrics: true, accent: '#ff7a59' },
+  settings: { city: '', lat: null, lon: null, use24h: false, phoneTransfer: true, hideInFullscreen: true, lyrics: true, accent: '#ff7a59',
+    dock: true, hideTaskbar: true, dockSize: 48, dockMagnify: true },
   reminders: [],     // {id, text, when (ms), done, notified}
   clipboard: [],     // {id, text, time}
-  shelf: []          // {id, path, name, size, time}
+  shelf: [],         // {id, path, name, size, time}
+  pins: null         // dock pins {id, kind: 'file'|'folder'|'uri', path, name}; null = not set up yet
 };
 let db = JSON.parse(JSON.stringify(defaults));
 function loadDb() {
@@ -45,7 +49,11 @@ function saveDb() {
   }, 200);
 }
 const uid = () => crypto.randomBytes(6).toString('hex');
-function send(channel, payload) { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); }
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  if (dock && !dock.isDestroyed() && channel === 'db') dock.webContents.send(channel, payload);
+}
+function sendDock(channel, payload) { if (dock && !dock.isDestroyed()) dock.webContents.send(channel, payload); }
 function pushDb() { send('db', db); }
 
 // ---------------------------------------------------------------- window
@@ -92,6 +100,10 @@ function updateVisibility() {
   const shouldHide = hiddenByUser || hiddenByFullscreen;
   if (shouldHide && win.isVisible()) win.hide();
   if (!shouldHide && !win.isVisible()) { win.showInactive(); win.setAlwaysOnTop(true, 'screen-saver'); }
+  if (dock && !dock.isDestroyed()) {
+    if (shouldHide && dock.isVisible()) dock.hide();
+    if (!shouldHide && !dock.isVisible()) { dock.showInactive(); dock.setAlwaysOnTop(true, 'pop-up-menu'); }
+  }
   buildTrayMenu();
 }
 
@@ -135,6 +147,7 @@ function startHelper() {
   if (!IS_WIN) return;
   try {
     helper = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helperPath(), String(process.pid)], { windowsHide: true });
+    if (db.settings.dock) { helper.stdin.write('dock 1\n'); if (db.settings.hideTaskbar) helper.stdin.write('taskbar hide\n'); }
   } catch (e) { console.error('helper failed', e); return; }
   let buf = '';
   helper.stdout.setEncoding('utf8');
@@ -151,6 +164,7 @@ function startHelper() {
 }
 let lastArt = null;
 function handleHelperState(s) {
+  if (s.type === 'windows') { lastWindows = s; sendDock('windows', s); return; }
   if (s.media) {
     if (s.media.artChanged) lastArt = s.media.art ? 'data:image/png;base64,' + s.media.art : null;
     delete s.media.art; s.media.art = lastArt;
@@ -208,6 +222,7 @@ ipcMain.handle('set-login', (_e, on) => { setLogin(on); return on; });
 ipcMain.handle('save-settings', (_e, s) => {
   db.settings = { ...db.settings, ...s }; saveDb(); pushDb();
   if ('phoneTransfer' in s) { s.phoneTransfer ? startPhoneServer() : stopPhoneServer(); }
+  if ('dock' in s || 'hideTaskbar' in s) applyDockSetting();
   return db.settings;
 });
 
@@ -361,6 +376,186 @@ function startPhoneServer() {
 }
 function stopPhoneServer() { if (server) { server.close(); server = null; } }
 
+// ---------------------------------------------------------------- dock (replaces the Windows taskbar)
+const DOCK_H = 520;   // tall enough for previews and folder stacks above the bar; only drawn parts take clicks
+const { desktopCapturer } = require('electron');
+
+function defaultPins() {
+  const pins = [];
+  const add = (kind, p, name) => pins.push({ id: uid(), kind, path: p, name });
+  if (IS_WIN) {
+    const win = process.env.SystemRoot || 'C:\\Windows';
+    add('file', path.join(win, 'explorer.exe'), 'File Explorer');
+    const pf = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean);
+    const find = (...rel) => { for (const b of pf) { const p = path.join(b, ...rel); if (fs.existsSync(p)) return p; } return null; };
+    const edge = find('Microsoft', 'Edge', 'Application', 'msedge.exe'); if (edge) add('file', edge, 'Microsoft Edge');
+    const chrome = find('Google', 'Chrome', 'Application', 'chrome.exe'); if (chrome) add('file', chrome, 'Google Chrome');
+    const spotify = process.env.APPDATA && path.join(process.env.APPDATA, 'Spotify', 'Spotify.exe'); if (spotify && fs.existsSync(spotify)) add('file', spotify, 'Spotify');
+    add('uri', 'ms-settings:', 'Settings');
+  }
+  add('folder', app.getPath('downloads'), 'Downloads');
+  add('folder', app.getPath('documents'), 'Documents');
+  return pins;
+}
+
+function placeDock() {
+  if (!dock) return;
+  const d = screen.getPrimaryDisplay();
+  dock.setBounds({ x: d.bounds.x, y: d.bounds.y + d.bounds.height - DOCK_H, width: d.bounds.width, height: DOCK_H });
+}
+function createDock() {
+  if (dock && !dock.isDestroyed()) return;
+  if (!db.pins) { db.pins = defaultPins(); saveDb(); }
+  dock = new BrowserWindow({
+    width: 800, height: DOCK_H, frame: false, transparent: true, resizable: false, movable: false,
+    minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, hasShadow: false,
+    alwaysOnTop: true, focusable: false, show: false, backgroundColor: '#00000000', title: 'Asmo Dock',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+  });
+  dock.setAlwaysOnTop(true, 'pop-up-menu');
+  placeDock();
+  dock.loadFile(path.join(__dirname, 'dock', 'dock.html'));
+  dock.once('ready-to-show', () => { if (!hiddenByUser && !hiddenByFullscreen) dock.showInactive(); });
+  dock.on('closed', () => { dock = null; });
+  screen.on('display-metrics-changed', placeDock);
+  helperCmd('dock 1');
+  if (db.settings.hideTaskbar) helperCmd('taskbar hide');
+}
+function destroyDock() {
+  helperCmd('dock 0');
+  helperCmd('taskbar restore');
+  if (dock && !dock.isDestroyed()) dock.destroy();
+  dock = null;
+}
+function applyDockSetting() {
+  if (db.settings.dock) {
+    if (!dock) createDock();
+    else helperCmd(db.settings.hideTaskbar ? 'taskbar hide' : 'taskbar restore');
+  } else destroyDock();
+}
+
+ipcMain.on('dock-shape', (_e, rects) => {
+  if (!dock || dock.isDestroyed()) return;
+  try { dock.setShape(rects.map(r => ({ x: Math.max(0, Math.floor(r.x)), y: Math.max(0, Math.floor(r.y)), width: Math.ceil(r.width), height: Math.ceil(r.height) }))); } catch { }
+});
+ipcMain.handle('dock-state', () => ({ windows: lastWindows, isWin: IS_WIN }));
+ipcMain.on('dock-cmd', (_e, cmd) => { if (/^(activate|minimize|close) \d+$|^(start|desktop)$/.test(cmd)) helperCmd(cmd); });
+
+// what a pin points at, so its open windows can be found
+const resolved = {};
+function pinTarget(pin) {
+  if (pin.kind !== 'file') return null;
+  if (resolved[pin.path] !== undefined) return resolved[pin.path];
+  let t = pin.path;
+  if (IS_WIN && /\.lnk$/i.test(t)) { try { t = shell.readShortcutLink(t).target || t; } catch { } }
+  return (resolved[pin.path] = t.toLowerCase());
+}
+ipcMain.handle('dock-targets', () => Object.fromEntries((db.pins || []).map(p => [p.id, pinTarget(p)])));
+
+ipcMain.handle('dock-launch', (_e, id) => {
+  const p = (db.pins || []).find(x => x.id === id); if (!p) return;
+  if (p.kind === 'uri') shell.openExternal(p.path);
+  else shell.openPath(p.path);
+});
+ipcMain.handle('dock-open-path', (_e, p) => { if (typeof p === 'string' && fs.existsSync(p)) shell.openPath(p); });
+ipcMain.handle('dock-launch-exe', (_e, exe) => { if (typeof exe === 'string' && /\.exe$/i.test(exe) && fs.existsSync(exe)) spawn(exe, [], { detached: true, stdio: 'ignore' }).unref(); });
+ipcMain.handle('dock-bin', () => { if (IS_WIN) spawn('explorer.exe', ['shell:RecycleBinFolder'], { detached: true, stdio: 'ignore' }).unref(); });
+
+function addPin(p, at) {
+  try {
+    const st = fs.statSync(p);
+    if ((db.pins || []).some(x => x.path.toLowerCase() === p.toLowerCase())) return;
+    const name = path.basename(p).replace(/\.(lnk|exe|url)$/i, '');
+    const pin = { id: uid(), kind: st.isDirectory() ? 'folder' : 'file', path: p, name };
+    db.pins = db.pins || [];
+    if (at == null || at > db.pins.length) db.pins.push(pin); else db.pins.splice(at, 0, pin);
+  } catch { }
+}
+ipcMain.handle('dock-pin-paths', (_e, paths, at) => { (paths || []).forEach(p => addPin(p, at)); saveDb(); pushDb(); });
+ipcMain.handle('dock-pin-exe', (_e, exe, name) => {
+  if (!exe || (db.pins || []).some(x => x.path.toLowerCase() === exe.toLowerCase())) return;
+  db.pins.push({ id: uid(), kind: 'file', path: exe, name: name || path.basename(exe, '.exe') }); saveDb(); pushDb();
+});
+ipcMain.handle('dock-move', (_e, id, to) => {
+  const i = db.pins.findIndex(x => x.id === id); if (i < 0) return;
+  const [p] = db.pins.splice(i, 1); db.pins.splice(Math.max(0, Math.min(to, db.pins.length)), 0, p); saveDb(); pushDb();
+});
+
+// big icons for files, folders and apps
+const iconMemo = {};
+ipcMain.handle('dock-icon', async (_e, p) => {
+  if (!p) return null;
+  if (iconMemo[p]) return iconMemo[p];
+  try { const i = await app.getFileIcon(p, { size: 'large' }); if (!i.isEmpty()) return (iconMemo[p] = i.toDataURL()); } catch { }
+  return null;
+});
+
+// live previews of open windows
+ipcMain.handle('dock-thumbs', async (_e, hwnds) => {
+  try {
+    const srcs = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 260, height: 160 }, fetchWindowIcons: false });
+    const out = {};
+    for (const s of srcs) {
+      const m = /^window:(\d+):/.exec(s.id);
+      if (m && hwnds.includes(Number(m[1])) && !s.thumbnail.isEmpty()) out[m[1]] = s.thumbnail.toDataURL();
+    }
+    return out;
+  } catch { return {}; }
+});
+
+// folder stacks: newest items first
+ipcMain.handle('dock-folder', async (_e, dir) => {
+  try {
+    const names = await fs.promises.readdir(dir);
+    const items = [];
+    for (const n of names) {
+      if (n.startsWith('.') || /^desktop\.ini$/i.test(n)) continue;
+      try { const st = await fs.promises.stat(path.join(dir, n)); items.push({ name: n, path: path.join(dir, n), dir: st.isDirectory(), mtime: st.mtimeMs }); } catch { }
+    }
+    items.sort((a, b) => b.mtime - a.mtime);
+    return items.slice(0, 24);
+  } catch { return []; }
+});
+
+// right-click menus
+ipcMain.on('dock-menu', (_e, info) => {
+  if (!dock) return;
+  const t = [];
+  const pin = info.pinId && db.pins.find(x => x.id === info.pinId);
+  if (info.kind === 'bin') {
+    t.push({ label: 'Open Recycle Bin', click: () => spawn('explorer.exe', ['shell:RecycleBinFolder'], { detached: true, stdio: 'ignore' }).unref() });
+    t.push({ label: 'Empty Recycle Bin…', click: async () => {
+      const r = await dialog.showMessageBox({ type: 'warning', buttons: ['Empty', 'Cancel'], defaultId: 1, cancelId: 1, message: 'Empty the Recycle Bin?', detail: 'Everything in it will be deleted for good.' });
+      if (r.response === 0) helperCmd('emptybin');
+    } });
+  } else if (info.kind === 'start') {
+    t.push({ label: 'Show desktop', click: () => helperCmd('desktop') });
+    t.push({ label: 'Task Manager', click: () => spawn('taskmgr.exe', [], { detached: true, stdio: 'ignore' }).unref() });
+    t.push({ label: 'Settings', click: () => shell.openExternal('ms-settings:') });
+    t.push({ type: 'separator' });
+    t.push({ label: 'Asmo settings…', click: () => { hiddenByUser = false; updateVisibility(); send('open-tab', 'settings'); } });
+  } else {
+    if (info.windows && info.windows.length) {
+      for (const w of info.windows.slice(0, 10)) t.push({ label: (w.t.length > 50 ? w.t.slice(0, 50) + '…' : w.t), click: () => helperCmd('activate ' + w.h) });
+      t.push({ type: 'separator' });
+    }
+    if (pin) {
+      t.push({ label: pin.kind === 'folder' ? 'Open folder' : 'Open', click: () => pin.kind === 'uri' ? shell.openExternal(pin.path) : shell.openPath(pin.path) });
+      if (pin.kind !== 'uri') t.push({ label: 'Show in Explorer', click: () => shell.showItemInFolder(pin.path) });
+      const i = db.pins.indexOf(pin);
+      if (i > 0) t.push({ label: 'Move left', click: () => { db.pins.splice(i, 1); db.pins.splice(i - 1, 0, pin); saveDb(); pushDb(); } });
+      if (i < db.pins.length - 1) t.push({ label: 'Move right', click: () => { db.pins.splice(i, 1); db.pins.splice(i + 1, 0, pin); saveDb(); pushDb(); } });
+      t.push({ label: 'Unpin from dock', click: () => { db.pins = db.pins.filter(x => x !== pin); saveDb(); pushDb(); } });
+    } else if (info.exe) {
+      t.push({ label: 'Pin to dock', click: () => { db.pins.push({ id: uid(), kind: 'file', path: info.exe, name: info.name || path.basename(info.exe, '.exe') }); saveDb(); pushDb(); } });
+    }
+    if (info.windows && info.windows.length) {
+      t.push({ label: info.windows.length > 1 ? `Close all ${info.windows.length} windows` : 'Close window', click: () => info.windows.forEach(w => helperCmd('close ' + w.h)) });
+    }
+  }
+  if (t.length) Menu.buildFromTemplate(t).popup({ window: dock });
+});
+
 // ---------------------------------------------------------------- app lifecycle
 app.on('second-instance', () => { hiddenByUser = false; updateVisibility(); });
 app.whenReady().then(() => {
@@ -369,8 +564,20 @@ app.whenReady().then(() => {
   createTray();
   startHelper();
   startPhoneServer();
+  if (db.settings.dock) createDock();
   setInterval(checkReminders, 5000);
   setInterval(pollClipboard, 1000);
 });
 app.on('window-all-closed', (e) => { if (!app.isQuitting) e.preventDefault(); });
-app.on('before-quit', () => { app.isQuitting = true; if (helper) try { helper.kill(); } catch { } stopPhoneServer(); });
+let taskbarRestored = false;
+app.on('before-quit', (e) => {
+  app.isQuitting = true;
+  // give the helper a moment to bring the Windows taskbar back before it is stopped
+  if (helper && !taskbarRestored) {
+    e.preventDefault(); taskbarRestored = true;
+    helperCmd('taskbar restore');
+    setTimeout(() => { try { helper && helper.kill(); } catch { } stopPhoneServer(); app.quit(); }, 500);
+    return;
+  }
+  stopPhoneServer();
+});

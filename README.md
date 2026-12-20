@@ -1,7 +1,7 @@
 # Asmo: a dynamic notch for Windows 10 and 11
 
 ## Install
-1. Download `Asmo-1.0.0-win.zip`.
+1. Download `Asmo-1.1.0-win.zip`.
 2. Right-click it, choose **Extract All…**, and pick a folder you'll keep, such as `C:\Asmo`.
 3. Open that folder and double-click **Asmo.exe**.
    - If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. This appears because the app isn't code-signed.
@@ -27,10 +27,25 @@
 
 Asmo hides on its own when a full-screen game or video is open.
 
+## Dock
+A dock along the bottom of the screen that takes the place of the Windows taskbar.
+
+- **Start button** on the left opens the Start menu. Right-click it for Show desktop, Task Manager and Settings.
+- **Pinned apps.** Click one to open it. If it's already open, the click switches to it, and clicking again minimizes it. Middle-click opens a new window.
+- **Open apps** show a dot underneath. The app you're using has a coral bar.
+- **Live previews.** Hover over an open app to see its windows. Click a preview to switch to it, or ✕ to close it.
+- **Folder stacks.** Pinned folders (Downloads and Documents by default) open a grid of their newest files.
+- **Recycle Bin** on the right. Right-click it to empty it.
+- **Pin things** by dragging an app, shortcut, file or folder onto the dock, or right-click an open app and choose **Pin to dock**.
+- **Reorder** pins by dragging them, or right-click and choose Move left / Move right. Right-click and choose **Unpin** to remove one.
+- **Settings tab:** turn the dock on or off, hide the Windows taskbar, change the icon size, and turn icon magnify on or off.
+
+While the dock is on, the Windows taskbar is set to auto-hide. Touch the very bottom edge of the screen to bring it up for the system tray icons. Asmo puts the taskbar back the way it was when it quits. If it ever stays hidden, turn "Hide the Windows taskbar" off in Asmo's settings, or right-click the taskbar and choose **Taskbar settings → Automatically hide the taskbar** off.
+
 ## Build from source
 Needs Node.js 18 or newer.
 ```
 npm install
 npm start          # run it
-npm run dist       # build dist\Asmo-Setup-1.0.0.exe and the zip (run this on Windows)
+npm run dist       # build dist\Asmo-Setup-1.1.0.exe and the zip (run this on Windows)
 ```
