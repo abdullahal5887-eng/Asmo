@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https:; connect-src https://api.open-meteo.com https://geocoding-api.open-meteo.com https://lrclib.net; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>Asmo</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="island" class="island collapsed">
+  <!-- collapsed pill -->
+  <div class="pill" id="pill">
+    <div class="pill-left" id="pillLeft"></div>
+    <div class="pill-mid" id="pillMid"></div>
+    <div class="pill-right" id="pillRight"></div>
+  </div>
+
+  <!-- open panel -->
+  <div class="panel" id="panel">
+    <nav class="rail" id="rail">
+      <button data-tab="home" title="Home" class="on"><svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg></button>
+      <button data-tab="music" title="Music"><svg viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></button>
+      <button data-tab="calendar" title="Calendar & reminders"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></button>
+      <button data-tab="timer" title="Focus timer"><svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 2h6"/></svg></button>
+      <button data-tab="clipboard" title="Clipboard history"><svg viewBox="0 0 24 24"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h6"/></svg></button>
+      <button data-tab="shelf" title="File shelf & phone"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="badge" id="shelfBadge"></span></button>
+      <button data-tab="controls" title="Quick settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button>
+      <div class="rail-spacer"></div>
+      <button data-tab="settings" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg></button>
+    </nav>
+
+    <main class="views">
+      <!-- HOME -->
+      <section class="view on" id="view-home">
+        <div class="home-grid">
+          <div class="card clock-card">
+            <div class="big-time" id="homeTime">--:--</div>
+            <div class="sub" id="homeDate"></div>
+            <form id="searchForm" class="search"><input id="searchInput" placeholder="Search the web…" autocomplete="off"></form>
+          </div>
+          <div class="card weather-card" id="weatherCard"><div class="sub">Weather</div><div class="muted small">Set your city in Settings.</div></div>
+          <div class="card now-card" id="homeNow"></div>
+          <div class="card next-card"><div class="card-title">Up next</div><div id="homeNext" class="list"></div></div>
+        </div>
+      </section>
+
+      <!-- MUSIC -->
+      <section class="view" id="view-music">
+        <div class="music">
+          <div class="music-left">
+            <div class="art big" id="mArt"></div>
+            <div class="m-title" id="mTitle">Nothing playing</div>
+            <div class="m-artist" id="mArtist">Play something in Spotify, a browser or any player</div>
+            <div class="progress"><span id="mPos">0:00</span><div class="bar" id="mBar"><div id="mFill"></div></div><span id="mDur">0:00</span></div>
+            <div class="m-controls">
+              <button id="mPrev" class="ctl"><svg viewBox="0 0 24 24"><path d="M6 5v14M19 5 9 12l10 7z"/></svg></button>
+              <button id="mPlay" class="ctl main"><svg viewBox="0 0 24 24" id="mPlayIcon"><path d="M7 5v14l12-7z"/></svg></button>
+              <button id="mNext" class="ctl"><svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l10 7-10 7z"/></svg></button>
+            </div>
+          </div>
+          <div class="lyrics" id="lyrics"><div class="muted">Lyrics appear here while a song plays.</div></div>
+        </div>
+      </section>
+
+      <!-- CALENDAR -->
+      <section class="view" id="view-calendar">
+        <div class="cal-wrap">
+          <div class="cal">
+            <div class="cal-head"><button id="calPrev" class="icon-btn">‹</button><div id="calLabel"></div><button id="calNext" class="icon-btn">›</button></div>
+            <div class="cal-grid" id="calGrid"></div>
+          </div>
+          <div class="day">
+            <div class="card-title" id="dayLabel">Today</div>
+            <div id="dayList" class="list scroll"></div>
+            <form id="remForm" class="rem-form">
+              <input id="remTime" type="time" required>
+              <input id="remText" placeholder="Add a reminder…" required maxlength="200">
+              <button class="btn">Add</button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- TIMER -->
+      <section class="view" id="view-timer">
+        <div class="timer">
+          <div class="ring-wrap">
+            <svg class="ring" viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" class="ring-bg"/><circle cx="60" cy="60" r="52" class="ring-fg" id="ringFg"/></svg>
+            <div class="ring-text"><div id="tLeft">25:00</div><div class="sub" id="tMode">Focus</div></div>
+          </div>
+          <div class="timer-side">
+            <div class="chips" id="tPresets">
+              <button data-min="25" data-mode="Focus" class="chip on">Focus 25</button>
+              <button data-min="50" data-mode="Focus" class="chip">Focus 50</button>
+              <button data-min="5" data-mode="Break" class="chip">Break 5</button>
+              <button data-min="15" data-mode="Break" class="chip">Break 15</button>
+            </div>
+            <div class="custom"><input id="tCustom" type="number" min="1" max="600" placeholder="Minutes"><button id="tSet" class="btn ghost">Set</button></div>
+            <div class="row"><button id="tStart" class="btn">Start</button><button id="tReset" class="btn ghost">Reset</button></div>
+            <div class="muted small" id="tStats"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CLIPBOARD -->
+      <section class="view" id="view-clipboard">
+        <div class="head-row"><div class="card-title">Clipboard history</div><button id="clipClear" class="btn ghost sm">Clear</button></div>
+        <input id="clipSearch" class="filter" placeholder="Filter…">
+        <div id="clipList" class="list scroll tall"></div>
+      </section>
+
+      <!-- SHELF -->
+      <section class="view" id="view-shelf">
+        <div class="shelf-wrap">
+          <div class="shelf-main">
+            <div class="head-row"><div class="card-title">Shelf</div><div><button id="shelfAdd" class="btn ghost sm">Add files</button> <button id="shelfClear" class="btn ghost sm">Clear</button></div></div>
+            <div class="drop" id="drop">
+              <div id="shelfList" class="shelf-list"></div>
+              <div class="drop-hint" id="dropHint">Drag files here to keep them handy.<br>Drag them back out to any app.</div>
+            </div>
+          </div>
+          <div class="phone card">
+            <div class="card-title">Phone</div>
+            <div id="phoneBox" class="muted small">Loading…</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- QUICK SETTINGS -->
+      <section class="view" id="view-controls">
+        <div class="card vol-card">
+          <button id="muteBtn" class="icon-btn big"><svg viewBox="0 0 24 24" id="volIcon"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></button>
+          <input type="range" id="volSlider" min="0" max="100" value="50">
+          <span id="volVal" class="vol-val">--</span>
+        </div>
+        <div class="tiles">
+          <button data-act="wifi" class="tile"><svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/></svg>Wi-Fi</button>
+          <button data-act="bluetooth" class="tile"><svg viewBox="0 0 24 24"><path d="m7 7 10 10-5 4V3l5 4L7 17"/></svg>Bluetooth</button>
+          <button data-act="darkmode" class="tile"><svg viewBox="0 0 24 24"><path d="M20 15A8 8 0 1 1 9 4a7 7 0 0 0 11 11z"/></svg>Dark mode</button>
+          <button data-act="nightlight" class="tile"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>Night light</button>
+          <button data-act="focus" class="tile"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M3 3l18 18"/></svg>Do not disturb</button>
+          <button data-act="screenshot" class="tile"><svg viewBox="0 0 24 24"><path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/><circle cx="12" cy="12" r="3"/></svg>Screenshot</button>
+          <button data-act="display" class="tile"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Display</button>
+          <button data-act="sound" class="tile"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/></svg>Sound</button>
+          <button data-act="taskmgr" class="tile"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Task Manager</button>
+          <button data-act="calc" class="tile"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 12h2M14 12h2M8 16h2M14 16h2"/></svg>Calculator</button>
+          <button data-act="explorer" class="tile"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Files</button>
+          <button data-act="lock" class="tile"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Lock PC</button>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="view" id="view-settings">
+        <div class="card-title">Settings</div>
+        <form id="setForm" class="settings">
+          <label>Weather city<div class="row"><input id="setCity" placeholder="e.g. Dhaka"><button type="button" id="setCityBtn" class="btn ghost sm">Find</button></div><span class="muted small" id="cityMsg"></span></label>
+          <label class="check"><input type="checkbox" id="set24"> 24-hour clock</label>
+          <label class="check"><input type="checkbox" id="setLyrics"> Show lyrics (from lrclib.net)</label>
+          <label class="check"><input type="checkbox" id="setFs"> Hide while a full-screen app or game is open</label>
+          <label class="check"><input type="checkbox" id="setPhone"> Phone transfer over Wi-Fi</label>
+          <label class="check"><input type="checkbox" id="setLogin"> Start with Windows</label>
+          <label>Accent colour<div class="swatches" id="swatches"></div></label>
+        </form>
+        <div class="muted small about">Asmo 1.0 · Right-click the tray icon to hide or quit.</div>
+      </section>
+    </main>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

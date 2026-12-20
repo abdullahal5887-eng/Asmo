@@ -1,0 +1,41 @@
+{
+  "name": "asmo",
+  "productName": "Asmo",
+  "version": "1.0.0",
+  "description": "Asmo - a dynamic notch for Windows",
+  "main": "src/main.js",
+  "author": "Asmo",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis zip --x64"
+  },
+  "dependencies": {
+    "busboy": "^1.6.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "app.asmo.notch",
+    "productName": "Asmo",
+    "files": ["src/**/*", "assets/**/*", "package.json"],
+    "extraResources": [{ "from": "src/helper.ps1", "to": "helper.ps1" }],
+    "win": {
+      "icon": "assets/icon.png",
+      "signAndEditExecutable": false,
+      "target": ["nsis", "zip"]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "runAfterFinish": true,
+      "artifactName": "Asmo-Setup-${version}.exe"
+    },
+    "directories": { "output": "dist" }
+  }
+}
