@@ -90,6 +90,8 @@ pub struct Dock {
     appbar: bool,
     appbar_h: i32,
     thumb_for: Vec<isize>,
+    glass: bool,
+    shapes: Vec<crate::sys::Shape>,
     hooks: Vec<HWINEVENTHOOK>,
     pub drops: std::sync::Arc<std::sync::Mutex<Vec<crate::dnd::DropEvent>>>,
 }
@@ -281,7 +283,7 @@ impl Dock {
                 hwnd, popup, g: Gfx::new()?, pg: Gfx::new()?, scale: 1.0, mon: RECT::default(), wins: Vec::new(), fg: 0, items: Vec::new(), rects: Vec::new(),
                 icons: HashMap::new(), picons: HashMap::new(), names: HashMap::new(), lnk: HashMap::new(), hover: None, mouse: (0.0, 0.0), inside: false, tracking: false,
                 press: None, drag: None, pop: Pop::None, pop_anchor: 0.0, pop_hits: Vec::new(), pop_hover: None, pop_inside: false, pop_tracking: false, pop_files: Vec::new(),
-                thumbs: Vec::new(), bin_full: false, win_w: 0.0, win_h: 0.0, bar: R::new(0.0, 0.0, 0.0, 0.0), appbar: false, appbar_h: 0, thumb_for: Vec::new(), hooks, drops,
+                thumbs: Vec::new(), bin_full: false, win_w: 0.0, win_h: 0.0, bar: R::new(0.0, 0.0, 0.0, 0.0), appbar: false, appbar_h: 0, thumb_for: Vec::new(), glass: false, shapes: Vec::new(), hooks, drops,
             };
             d.place();
             d.scan(true);
@@ -289,6 +291,16 @@ impl Dock {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             Ok(d)
         }
+    }
+
+    pub fn set_glass(&mut self, on: bool) {
+        self.glass = on;
+        crate::sys::set_blur(self.hwnd, on);
+        crate::sys::set_blur(self.popup, on);
+        crate::sys::see_through(self.popup, on);
+        if !on { crate::sys::set_shapes(self.hwnd, &[]); }
+        self.shapes.clear();
+        if self.pop != Pop::None { self.hide_popup(); }
     }
 
     pub fn destroy(&mut self) {
@@ -442,8 +454,14 @@ impl Dock {
             self.g.translate(0.0, 0.0);
             let ac = C::rgb(accent);
             let rad = s * 0.42 + 7.0;
-            self.g.rrect(bar, rad, BAR_BG);
-            self.g.rrect_line(bar, rad, C(0xffffff, 0.08), 1.0);
+            if self.glass {
+                self.g.rrect(bar, rad, C(0x0b0b10, crate::ui::glass_alpha()));
+                self.g.rrect_grad(bar, rad, &crate::ui::SHEEN);
+                self.g.rrect_line(bar.inset(0.5), rad, C(0xffffff, 0.16), 1.0);
+            } else {
+                self.g.rrect(bar, rad, BAR_BG);
+                self.g.rrect_line(bar, rad, C(0xffffff, 0.08), 1.0);
+            }
             // where a dragged pin would land
             let drop_at = self.drag.map(|(_, mx)| self.drop_index(mx, pins));
             let items = self.items.clone();
@@ -456,6 +474,7 @@ impl Dock {
                     pin_i += 1;
                     if self.drag.map(|d| d.0) == Some(id) { self.g.alpha = 0.3; }
                 }
+                if self.glass && r.y < bar.y - 0.5 { self.g.rrect(r, r.w * 0.26, C(0x0b0b10, crate::ui::glass_alpha())); }
                 let active = it.wins.iter().any(|w| w.h == self.fg && !w.min);
                 if self.hover == Some(i) || active { self.g.rrect(r, r.w * 0.26, C(0xffffff, if active { 0.11 } else { 0.07 })); }
                 let ir = R::new(r.x + r.w * 0.14, r.y + r.h * 0.14, r.w * 0.72, r.h * 0.72);
@@ -493,6 +512,7 @@ impl Dock {
                 }
             }
             // tooltip
+            let mut tip_rect: Option<R> = None;
             if let (Some(i), Pop::None, None) = (self.hover, &self.pop, self.drag) {
                 if let Some(it) = items.get(i) {
                     let label = if it.wins.len() == 1 { it.wins[0].title.clone() } else { it.name.clone() };
@@ -500,12 +520,23 @@ impl Dock {
                         let tw = (self.g.measure(&label, 12.0, 400) + 22.0).min(360.0);
                         let r = self.rects[i];
                         let tr = R::new((r.cx() - tw / 2.0).clamp(4.0, self.win_w - tw - 4.0), r.y - 34.0, tw, 26.0);
-                        self.g.rrect(tr, 8.0, C(0x141418, 0.96));
+                        self.g.rrect(tr, 8.0, if self.glass { C(0x0b0b10, crate::ui::glass_alpha().max(0.5)) } else { C(0x141418, 0.96) });
+                        tip_rect = Some(tr);
                         self.g.text(&label, R::new(tr.x + 10.0, tr.y, tr.w - 20.0, tr.h), 12.0, 400, TEXT, Align::Center);
                     }
                 }
             }
             let _ = self.g.end();
+            // glass: cut the window (and its blur) to the bar, the tooltip and any raised icons
+            if self.glass {
+                let k = self.scale;
+                let sh_of = |r: R, rad: f32| crate::sys::Shape { l: (r.x * k).floor() as i32, t: (r.y * k).floor() as i32, r: (r.right() * k).ceil() as i32, b: (r.bottom() * k).ceil() as i32, rad: (rad * k).round() as i32, top_round: true };
+                let mut sh = vec![sh_of(bar, rad)];
+                if let Some(tr) = tip_rect { sh.push(sh_of(tr, 8.0)); }
+                for (i, r) in self.rects.iter().enumerate() { if self.items[i].kind != Kind::Sep && r.y < bar.y - 0.5 { sh.push(sh_of(*r, r.w * 0.26)); } }
+                if self.drag.is_some() { sh.push(sh_of(R::new(0.0, bar.y - s * 0.5, self.win_w, s * 0.5 + 1.0), 0.0)); }
+                if sh != self.shapes { crate::sys::set_shapes(self.hwnd, &sh); self.shapes = sh; }
+            }
             let x = self.mon.left + ((self.mon.right - self.mon.left) as f32 - self.win_w * self.scale) as i32 / 2;
             let y = self.mon.bottom - (self.win_h * self.scale).round() as i32;
             self.g.present(self.hwnd, x, y);
@@ -736,7 +767,12 @@ impl Dock {
         unsafe {
             if self.pg.resize(w, h, self.scale).is_err() { return; }
             self.pg.begin();
-            self.pg.rect(R::new(0.0, 0.0, w, h), C::rgb(0x101014));
+            if self.glass {
+                self.pg.rect(R::new(0.0, 0.0, w, h), C(0x0b0b10, crate::ui::glass_alpha().max(0.45)));
+                self.pg.rrect_grad(R::new(0.0, 0.0, w, h), 8.0, &crate::ui::SHEEN);
+            } else {
+                self.pg.rect(R::new(0.0, 0.0, w, h), C::rgb(0x101014));
+            }
             self.pg.rrect_line(R::new(0.5, 0.5, w - 1.0, h - 1.0), 8.0, C(0xffffff, 0.08), 1.0);
             let mut thumb_rects = Vec::new();
             if let Some(it) = run {

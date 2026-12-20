@@ -66,9 +66,11 @@ pub struct Settings {
     pub dock_reserve: bool,
     /// the taskbar's own setting before Asmo hid it, so it can be put back
     pub tb_orig: Option<u32>,
+    pub glass: bool,
+    pub glass_tint: u8,
 }
 impl Default for Settings {
-    fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, phone: true, accent: 0, dock: true, hide_taskbar: true, dock_size: 48, dock_magnify: true, dock_reserve: true, tb_orig: None } }
+    fn default() -> Self { Settings { city: String::new(), lat: None, lon: None, use24h: false, lyrics: true, hide_fullscreen: true, phone: true, accent: 0, dock: true, hide_taskbar: true, dock_size: 48, dock_magnify: true, dock_reserve: true, tb_orig: None, glass: false, glass_tint: 1 } }
 }
 fn settings_path() -> std::path::PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
@@ -88,7 +90,7 @@ pub enum Act {
     CalPrev, CalNext, CalDay(u32, u32, u32), RemAdd, RemToggle(u64), RemDel(u64),
     ClipCopy(u64), ClipDel(u64), ClipClear, ClipList,
     ShelfOpen(u64), ShelfDel(u64), ShelfClear, ShelfReceived, ShelfList,
-    DockToggle(u8), DockSize(u32),
+    DockToggle(u8), DockSize(u32), Look(bool), Tint(u8),
 }
 
 pub struct Timer { pub total: u32, pub left: u32, pub running: bool, pub end_at: Option<Instant>, pub mode: &'static str, pub sessions: u32, pub preset: usize, pub custom: u32 }
@@ -150,6 +152,8 @@ pub struct App {
     pub flash: Option<(u64, Instant)>,
     pub press: Option<(u64, f32, f32)>,
     pub dock: Option<Box<dock::Dock>>,
+    pub island_now: (R, f32),
+    pub shapes: Vec<sys::Shape>,
 }
 
 static mut APP: Option<Box<App>> = None;
@@ -200,6 +204,12 @@ impl App {
             let _ = self.g.end();
             let full_x = self.mon.left + ((self.mon.right - self.mon.left) as f32 - WIN_W * self.scale) as i32 / 2;
             self.g.present(self.hwnd, full_x + (vx * self.scale).round() as i32, self.mon.top);
+        }
+        if self.s.glass {
+            let (isl, rad) = self.island_now;
+            let k = self.scale;
+            let sh = vec![sys::Shape { l: ((isl.x - vx) * k).floor() as i32, t: 0, r: ((isl.right() - vx) * k).ceil() as i32, b: (isl.bottom() * k).ceil() as i32, rad: (rad * k).round() as i32, top_round: false }];
+            if sh != self.shapes { sys::set_shapes(self.hwnd, &sh); self.shapes = sh; }
         }
     }
 
@@ -512,6 +522,8 @@ impl App {
             Act::DockToggle(2) => { self.s.dock_magnify = !self.s.dock_magnify; self.save(); self.dock_render(); }
             Act::DockToggle(_) => { self.s.dock_reserve = !self.s.dock_reserve; self.save(); self.dock_render(); }
             Act::DockSize(n) => { self.s.dock_size = n; self.save(); self.dock_render(); }
+            Act::Look(on) => { self.s.glass = on; self.save(); self.apply_glass(); }
+            Act::Tint(t) => { self.s.glass_tint = t.min(2); self.save(); self.apply_glass(); }
             Act::Accent(i) => { self.s.accent = i; self.save(); self.dock_render(); }
             Act::Preset(i) => {
                 let (m, mode) = [(25, "Focus"), (50, "Focus"), (5, "Break"), (15, "Break")][i.min(3)];
@@ -530,12 +542,24 @@ impl App {
         }
         self.render();
     }
+    /// Switch between the solid and glass looks on every Asmo window.
+    pub fn apply_glass(&mut self) {
+        let level = if self.s.glass { self.s.glass_tint.min(2) + 1 } else { 0 };
+        ui::GLASS.store(level, std::sync::atomic::Ordering::Relaxed);
+        sys::set_blur(self.hwnd, self.s.glass);
+        if !self.s.glass { sys::set_shapes(self.hwnd, &[]); }
+        self.shapes.clear();
+        if let Some(d) = self.dock.as_mut() { d.set_glass(self.s.glass); }
+        self.render();
+        self.dock_render();
+    }
+
     // ------------------------------------------------------------ dock
     pub fn apply_dock(&mut self) {
         if self.s.dock && self.dock.is_none() {
             if !self.d.pins_ready { let mut id = self.d.next_id; self.d.pins = dock::default_pins(&mut id); self.d.next_id = id; self.d.pins_ready = true; self.d.save(); }
             let inst: HINSTANCE = unsafe { GetModuleHandleW(None).map(|m| m.into()).unwrap_or_default() };
-            if let Ok(d) = dock::Dock::new(inst) { self.dock = Some(Box::new(d)); }
+            if let Ok(mut d) = dock::Dock::new(inst) { d.set_glass(self.s.glass); self.dock = Some(Box::new(d)); }
             self.dock_render();
         } else if !self.s.dock {
             if let Some(mut d) = self.dock.take() { d.destroy(); }
@@ -846,6 +870,7 @@ fn main() -> Result<()> {
             d: data::Data::load(), cal_month: (0, 0), cal_sel: (0, 0, 0), clip_scroll: 0.0, shelf_scroll: 0.0,
             icons: std::collections::HashMap::new(), drops: Arc::new(Mutex::new(Vec::new())), phone: phone::Phone::new(), qr: None,
             ignore_clip: 0, flash: None, press: None, dock: None,
+            island_now: (R::new(0.0, 0.0, 0.0, 0.0), 0.0), shapes: Vec::new(),
         });
         a.place();
         APP = Some(a);
@@ -856,6 +881,7 @@ fn main() -> Result<()> {
         dnd::register(hwnd, WM_APP_DROP, a.drops.clone());
         if a.s.phone { a.phone.start(hwnd, WM_APP_PHONE); }
         a.apply_dock();
+        a.apply_glass();
         a.sync_phone();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         a.render();

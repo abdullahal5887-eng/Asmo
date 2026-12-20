@@ -5,10 +5,19 @@ use crate::data::{self, fmt_size};
 use crate::{clock_text, fmt_dur, Act, App, Tab, ACCENTS, PANEL_H, PANEL_W, WIN_W};
 use std::time::Instant;
 
-const BG: C = C::rgb(0x050506);
-const CARD: C = C::rgb(0x141417);
-const CARD2: C = C::rgb(0x1c1c21);
-const LINE: C = C::rgb(0x26262c);
+// ------------------------------------------------------------ theme: solid, or glass with a tint level
+/// 0 = solid; 1, 2, 3 = glass with a clear, medium or dark tint
+pub static GLASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub fn glass() -> u8 { GLASS.load(std::sync::atomic::Ordering::Relaxed) }
+/// How strongly the glass is tinted (the rest shows the blurred desktop through it).
+pub fn glass_alpha() -> f32 { [1.0, 0.30, 0.48, 0.66][glass().min(3) as usize] }
+fn bg() -> C { if glass() == 0 { C::rgb(0x050506) } else { C(0x0b0b10, glass_alpha()) } }
+fn card() -> C { if glass() == 0 { C::rgb(0x141417) } else { C(0xffffff, 0.07) } }
+fn card2() -> C { if glass() == 0 { C::rgb(0x1c1c21) } else { C(0xffffff, 0.11) } }
+fn line() -> C { if glass() == 0 { C::rgb(0x26262c) } else { C(0xffffff, 0.17) } }
+/// The glass sheen: light from above, fading out by the middle.
+pub const SHEEN: [(f32, C); 3] = [(0.0, C(0xffffff, 0.11)), (0.45, C(0xffffff, 0.025)), (1.0, C(0xffffff, 0.0))];
+
 const TEXT: C = C::rgb(0xf2f2f4);
 const MUTED: C = C::rgb(0x8b8b95);
 const DIM: C = C::rgb(0x4a4a52);
@@ -32,7 +41,12 @@ impl App {
         let island = R::new((WIN_W - iw) / 2.0, 0.0, iw, ih);
         let rad = 17.0 + 13.0 * e;
         self.g.alpha = 1.0;
-        self.g.island(island, rad, BG);
+        self.island_now = (island, rad);
+        self.g.island(island, rad, bg());
+        if glass() > 0 {
+            self.g.island_grad(island, rad, &SHEEN);
+            self.g.island_line(island, rad, C(0xffffff, 0.16), 1.0);
+        }
         if e < 0.35 {
             self.g.alpha = 1.0 - e / 0.35;
             self.draw_pill(island);
@@ -62,7 +76,7 @@ impl App {
             self.g.text(&t, R::new(mid.x + 20.0, r.y, mid.w - 40.0, r.h), 13.0, 600, TEXT, Align::Center);
         } else if self.m.has() {
             let art = R::new(r.x + 10.0, r.cy() - 11.0, 22.0, 22.0);
-            match self.art.clone() { Some(b) => self.g.bitmap(&b, art, 6.0), None => { self.g.rrect(art, 6.0, CARD2); icon(self, "music", art.x + 4.0, art.y + 4.0, 14.0, MUTED); } }
+            match self.art.clone() { Some(b) => self.g.bitmap(&b, art, 6.0), None => { self.g.rrect(art, 6.0, card2()); icon(self, "music", art.x + 4.0, art.y + 4.0, 14.0, MUTED); } }
             let t = if self.m.artist.is_empty() { self.m.title.clone() } else { format!("{} — {}", self.m.title, self.m.artist) };
             self.g.text(&t, R::new(r.x + 40.0, r.y, r.w - 80.0, r.h), 13.0, 600, TEXT, Align::Center);
             bars(self, r.right() - 30.0, r.cy(), self.m.playing, ac);
@@ -76,7 +90,7 @@ impl App {
     fn draw_panel(&mut self, p: R) {
         let ac = C::rgb(self.accent());
         // tab rail
-        self.g.rect(R::new(p.x + 58.0, p.y + 14.0, 1.0, p.h - 28.0), LINE);
+        self.g.rect(R::new(p.x + 58.0, p.y + 14.0, 1.0, p.h - 28.0), line());
         let tabs = [(Tab::Home, "home"), (Tab::Music, "music"), (Tab::Calendar, "calendar"), (Tab::Timer, "timer"), (Tab::Clipboard, "clipboard"), (Tab::Shelf, "folder"), (Tab::Controls, "sliders")];
         for (i, (t, ic)) in tabs.iter().enumerate() {
             let b = R::new(p.x + 9.0, p.y + 16.0 + i as f32 * 44.0, 40.0, 40.0);
@@ -104,7 +118,7 @@ impl App {
     }
     fn rail_button(&mut self, b: R, t: Tab, ic: &str, ac: C) {
         let on = self.tab == t;
-        if on { self.g.rrect(b, 12.0, ac); } else if self.hovered(Act::Tab(t)) { self.g.rrect(b, 12.0, CARD2); }
+        if on { self.g.rrect(b, 12.0, ac); } else if self.hovered(Act::Tab(t)) { self.g.rrect(b, 12.0, card2()); }
         icon(self, ic, b.x + 11.0, b.y + 11.0, 18.0, if on { C::rgb(0x111111) } else if self.hovered(Act::Tab(t)) { TEXT } else { MUTED });
         self.hit_add(b, Act::Tab(t));
     }
@@ -121,7 +135,7 @@ impl App {
         let focus = R::new(v.x + lw + gap, v.y + th + gap, rw, v.h - th - gap);
 
         // clock
-        self.g.rrect(clock, 18.0, CARD);
+        self.g.rrect(clock, 18.0, card());
         let t = clock_text(self.s.use24h, false);
         let tw = self.g.measure(&t, 46.0, 300);
         self.g.text(&t, R::new(clock.x + 16.0, clock.y + 22.0, tw + 4.0, 56.0), 46.0, 300, TEXT, Align::Left);
@@ -140,18 +154,18 @@ impl App {
             self.g.text(&t, R::new(clock.x + 16.0, clock.y + 100.0, clock.w - 32.0, 18.0), 12.0, 600, C::rgb(self.accent()), Align::Left);
         }
         let sb = R::new(clock.x + 16.0, clock.bottom() - 50.0, clock.w - 32.0, 34.0);
-        self.g.rrect(sb, 10.0, if self.hovered(Act::Search) { LINE } else { CARD2 });
+        self.g.rrect(sb, 10.0, if self.hovered(Act::Search) { line() } else { card2() });
         icon(self, "search", sb.x + 10.0, sb.y + 9.0, 16.0, MUTED);
         self.g.text("Search the web…", R::new(sb.x + 34.0, sb.y, sb.w - 40.0, sb.h), 13.0, 400, MUTED, Align::Left);
         self.hit_add(sb, Act::Search);
 
         // weather
-        self.g.rrect(wthr, 18.0, CARD);
+        self.g.rrect(wthr, 18.0, card());
         let w = self.weather.lock().ok().and_then(|g| g.clone());
         if self.s.lat.is_none() {
             self.g.text("Weather", R::new(wthr.x + 16.0, wthr.y + 14.0, 200.0, 20.0), 13.0, 400, MUTED, Align::Left);
             let b = R::new(wthr.x + 16.0, wthr.y + 50.0, 150.0, 32.0);
-            self.g.rrect(b, 10.0, if self.hovered(Act::City) { LINE } else { CARD2 });
+            self.g.rrect(b, 10.0, if self.hovered(Act::City) { line() } else { card2() });
             self.g.text("Set your city", b, 13.0, 600, TEXT, Align::Center);
             self.hit_add(b, Act::City);
         } else if let Some(w) = w {
@@ -175,9 +189,9 @@ impl App {
         }
 
         // now playing
-        self.g.rrect(now, 18.0, CARD);
+        self.g.rrect(now, 18.0, card());
         let art = R::new(now.x + 16.0, now.cy() - 32.0, 64.0, 64.0);
-        match self.art.clone() { Some(b) if self.m.has() => self.g.bitmap(&b, art, 14.0), _ => { self.g.rrect(art, 14.0, CARD2); icon(self, "music", art.x + 21.0, art.y + 21.0, 22.0, MUTED); } }
+        match self.art.clone() { Some(b) if self.m.has() => self.g.bitmap(&b, art, 14.0), _ => { self.g.rrect(art, 14.0, card2()); icon(self, "music", art.x + 21.0, art.y + 21.0, 22.0, MUTED); } }
         let tx = art.right() + 12.0;
         let tw = now.right() - tx - 14.0;
         if self.m.has() {
@@ -186,7 +200,7 @@ impl App {
             for (i, name) in ["prev", if self.m.playing { "pause" } else { "play" }, "next"].iter().enumerate() {
                 let b = R::new(tx + i as f32 * 36.0, art.y + 40.0, 30.0, 30.0);
                 let a = Act::Media(i as u8);
-                self.g.circle(b.cx(), b.cy(), 15.0, if self.hovered(a) { LINE } else { CARD2 });
+                self.g.circle(b.cx(), b.cy(), 15.0, if self.hovered(a) { line() } else { card2() });
                 icon(self, name, b.x + 8.0, b.y + 8.0, 14.0, TEXT);
                 self.hit_add(b, a);
             }
@@ -196,16 +210,16 @@ impl App {
         }
 
         // focus
-        self.g.rrect(focus, 18.0, CARD);
+        self.g.rrect(focus, 18.0, card());
         self.g.text("FOCUS", R::new(focus.x + 16.0, focus.y + 12.0, 120.0, 16.0), 11.0, 600, MUTED, Align::Left);
         let ac = C::rgb(self.accent());
         let cx = focus.x + 60.0; let cy = focus.cy() + 10.0;
-        self.g.ring(cx, cy, 34.0, CARD2, 6.0);
+        self.g.ring(cx, cy, 34.0, card2(), 6.0);
         let frac = if self.timer.total > 0 { self.timer.left as f32 / self.timer.total as f32 } else { 0.0 };
         self.g.arc(cx, cy, 34.0, 0.0, 360.0 * frac, ac, 6.0);
         self.g.text(&fmt_dur(self.timer.left as f64), R::new(cx - 34.0, cy - 12.0, 68.0, 24.0), 15.0, 600, TEXT, Align::Center);
         let b = R::new(focus.x + 112.0, cy - 17.0, focus.w - 128.0, 34.0);
-        self.g.rrect(b, 10.0, if self.timer.running { CARD2 } else { ac });
+        self.g.rrect(b, 10.0, if self.timer.running { card2() } else { ac });
         self.g.text(if self.timer.running { "Pause" } else if self.timer.left < self.timer.total { "Resume" } else { "Start" }, b, 13.0, 600, if self.timer.running { TEXT } else { C::rgb(0x111111) }, Align::Center);
         self.hit_add(b, Act::TimerStart);
     }
@@ -215,7 +229,7 @@ impl App {
         let ac = C::rgb(self.accent());
         let lw = 250.0;
         let art = R::new(v.x + (lw - 150.0) / 2.0, v.y, 150.0, 150.0);
-        match self.art.clone() { Some(b) if self.m.has() => self.g.bitmap(&b, art, 20.0), _ => { self.g.rrect(art, 20.0, CARD2); icon(self, "music", art.x + 55.0, art.y + 55.0, 40.0, MUTED); } }
+        match self.art.clone() { Some(b) if self.m.has() => self.g.bitmap(&b, art, 20.0), _ => { self.g.rrect(art, 20.0, card2()); icon(self, "music", art.x + 55.0, art.y + 55.0, 40.0, MUTED); } }
         let (title, sub) = if self.m.has() {
             let sub = [self.m.artist.as_str(), self.m.album.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
             (self.m.title.clone(), sub)
@@ -229,7 +243,7 @@ impl App {
         self.g.text(&fmt_dur(pos), R::new(v.x, py, 34.0, 14.0), 11.0, 400, MUTED, Align::Left);
         self.g.text(&fmt_dur(dur), R::new(v.x + lw - 34.0, py, 34.0, 14.0), 11.0, 400, MUTED, Align::Right);
         let bar = R::new(v.x + 40.0, py + 4.5, lw - 80.0, 5.0);
-        self.g.rrect(bar, 2.5, CARD2);
+        self.g.rrect(bar, 2.5, card2());
         if dur > 0.0 { self.g.rrect(R::new(bar.x, bar.y, bar.w * (pos / dur).min(1.0) as f32, bar.h), 2.5, ac); }
         self.hit_add(R::new(bar.x, bar.y - 8.0, bar.w, bar.h + 16.0), Act::Seek);
         // controls
@@ -238,7 +252,7 @@ impl App {
         for (i, (dx, rr, name)) in [(-56.0, 20.0, "prev"), (0.0, 26.0, if self.m.playing { "pause" } else { "play" }), (56.0, 20.0, "next")].iter().enumerate() {
             let a = Act::Media(i as u8);
             let main = i == 1;
-            self.g.circle(cx + dx, cy, *rr, if main { TEXT } else if self.hovered(a) { LINE } else { CARD2 });
+            self.g.circle(cx + dx, cy, *rr, if main { TEXT } else if self.hovered(a) { line() } else { card2() });
             let s = if main { 20.0 } else { 16.0 };
             icon(self, name, cx + dx - s / 2.0, cy - s / 2.0, s, if main { C::rgb(0x111111) } else { TEXT });
             self.hit_add(R::new(cx + dx - rr, cy - rr, rr * 2.0, rr * 2.0), a);
@@ -303,7 +317,7 @@ impl App {
     fn view_timer(&mut self, v: R) {
         let ac = C::rgb(self.accent());
         let cx = v.x + 124.0; let cy = v.cy();
-        self.g.ring(cx, cy, 100.0, CARD2, 7.0);
+        self.g.ring(cx, cy, 100.0, card2(), 7.0);
         let frac = if self.timer.total > 0 { self.timer.left as f32 / self.timer.total as f32 } else { 0.0 };
         self.g.arc(cx, cy, 100.0, 0.0, 360.0 * frac, ac, 7.0);
         self.g.text(&fmt_dur(self.timer.left as f64), R::new(cx - 90.0, cy - 34.0, 180.0, 52.0), 44.0, 300, TEXT, Align::Center);
@@ -314,7 +328,7 @@ impl App {
         let names = ["Focus 25", "Focus 50", "Break 5", "Break 15"];
         for (i, n) in names.iter().enumerate() {
             let b = R::new(sx + (i % 2) as f32 * 116.0, v.y + 70.0 + (i / 2) as f32 * 42.0, 110.0, 36.0);
-            self.g.rrect(b, 10.0, if self.hovered(Act::Preset(i)) { LINE } else { CARD2 });
+            self.g.rrect(b, 10.0, if self.hovered(Act::Preset(i)) { line() } else { card2() });
             if self.timer.preset == i { self.g.rrect_line(b.inset(1.0), 9.0, ac, 2.0); }
             self.g.text(n, b, 13.0, 500, TEXT, Align::Center);
             self.hit_add(b, Act::Preset(i));
@@ -324,13 +338,13 @@ impl App {
         let minus = R::new(sx, y, 36.0, 36.0);
         let plus = R::new(sx + 112.0, y, 36.0, 36.0);
         for (b, a, t) in [(minus, Act::TimerMinus, "−"), (plus, Act::TimerPlus, "+")] {
-            self.g.rrect(b, 10.0, if self.hovered(a) { LINE } else { CARD2 });
+            self.g.rrect(b, 10.0, if self.hovered(a) { line() } else { card2() });
             self.g.text(t, b, 18.0, 500, TEXT, Align::Center);
             self.hit_add(b, a);
         }
         self.g.text(&format!("{} min", self.timer.custom), R::new(sx + 36.0, y, 76.0, 36.0), 14.0, 600, TEXT, Align::Center);
         let set = R::new(sx + 156.0, y, 70.0, 36.0);
-        self.g.rrect(set, 10.0, if self.hovered(Act::TimerSet) { LINE } else { CARD2 });
+        self.g.rrect(set, 10.0, if self.hovered(Act::TimerSet) { line() } else { card2() });
         if self.timer.preset == 99 { self.g.rrect_line(set.inset(1.0), 9.0, ac, 2.0); }
         self.g.text("Set", set, 13.0, 500, TEXT, Align::Center);
         self.hit_add(set, Act::TimerSet);
@@ -340,7 +354,7 @@ impl App {
         self.g.rrect(st, 10.0, ac);
         self.g.text(if self.timer.running { "Pause" } else if self.timer.left < self.timer.total { "Resume" } else { "Start" }, st, 14.0, 600, C::rgb(0x111111), Align::Center);
         self.hit_add(st, Act::TimerStart);
-        self.g.rrect(rs, 10.0, if self.hovered(Act::TimerReset) { LINE } else { CARD2 });
+        self.g.rrect(rs, 10.0, if self.hovered(Act::TimerReset) { line() } else { card2() });
         self.g.text("Reset", rs, 14.0, 500, TEXT, Align::Center);
         self.hit_add(rs, Act::TimerReset);
         if self.timer.sessions > 0 {
@@ -352,27 +366,27 @@ impl App {
     // ------------------------------------------------------------ quick settings
     fn view_controls(&mut self, v: R) {
         let ac = C::rgb(self.accent());
-        let card = R::new(v.x, v.y, v.w, 64.0);
-        self.g.rrect(card, 18.0, CARD);
-        let mb = R::new(card.x + 14.0, card.y + 12.0, 40.0, 40.0);
-        self.g.rrect(mb, 12.0, if self.hovered(Act::Mute) { LINE } else { CARD2 });
+        let vcard = R::new(v.x, v.y, v.w, 64.0);
+        self.g.rrect(vcard, 18.0, card());
+        let mb = R::new(vcard.x + 14.0, vcard.y + 12.0, 40.0, 40.0);
+        self.g.rrect(mb, 12.0, if self.hovered(Act::Mute) { line() } else { card2() });
         let (vol, muted) = self.vol.unwrap_or((0.0, false));
         icon(self, if muted { "mute" } else { "volume" }, mb.x + 10.0, mb.y + 10.0, 20.0, TEXT);
         self.hit_add(mb, Act::Mute);
-        let sl = R::new(mb.right() + 18.0, card.cy() - 3.0, card.w - 150.0, 6.0);
-        self.g.rrect(sl, 3.0, CARD2);
+        let sl = R::new(mb.right() + 18.0, vcard.cy() - 3.0, vcard.w - 150.0, 6.0);
+        self.g.rrect(sl, 3.0, card2());
         self.g.rrect(R::new(sl.x, sl.y, sl.w * vol, sl.h), 3.0, ac);
         self.g.circle(sl.x + sl.w * vol, sl.cy(), 8.0, ac);
         self.hit_add(R::new(sl.x - 8.0, sl.y - 14.0, sl.w + 16.0, sl.h + 28.0), Act::Volume);
         let label = if self.vol.is_none() { "--".to_string() } else if muted { "Muted".into() } else { format!("{}%", (vol * 100.0).round()) };
-        self.g.text(&label, R::new(card.right() - 66.0, card.y, 52.0, card.h), 13.0, 400, MUTED, Align::Right);
+        self.g.text(&label, R::new(vcard.right() - 66.0, vcard.y, 52.0, vcard.h), 13.0, 400, MUTED, Align::Right);
 
         let tw = (v.w - 24.0) / 4.0;
         let icons = ["wifi", "bluetooth", "moon", "sun", "bell", "screenshot", "display", "volume", "activity", "calc", "folder", "lock"];
         for (i, (name, _)) in TILES.iter().enumerate() {
-            let b = R::new(v.x + (i % 4) as f32 * (tw + 8.0), card.bottom() + 10.0 + (i / 4) as f32 * 90.0, tw, 82.0);
+            let b = R::new(v.x + (i % 4) as f32 * (tw + 8.0), vcard.bottom() + 10.0 + (i / 4) as f32 * 90.0, tw, 82.0);
             let a = Act::Tile(i);
-            self.g.rrect(b, 16.0, if self.hovered(a) { CARD2 } else { CARD });
+            self.g.rrect(b, 16.0, if self.hovered(a) { card2() } else { card() });
             icon(self, icons[i], b.cx() - 11.0, b.y + 16.0, 22.0, ac);
             self.g.text(name, R::new(b.x + 4.0, b.y + 48.0, b.w - 8.0, 20.0), 12.0, 400, TEXT, Align::Center);
             self.hit_add(b, a);
@@ -388,7 +402,7 @@ impl App {
         let city = if self.s.city.is_empty() { "Not set".to_string() } else { self.s.city.clone() };
         self.g.text(&city, R::new(v.x + 44.0, y, 160.0, 20.0), 13.0, 400, MUTED, Align::Left);
         let b = R::new(v.x + 210.0, y - 6.0, 80.0, 30.0);
-        self.g.rrect(b, 9.0, if self.hovered(Act::City) { LINE } else { CARD2 });
+        self.g.rrect(b, 9.0, if self.hovered(Act::City) { line() } else { card2() });
         self.g.text("Change…", b, 12.5, 500, TEXT, Align::Center);
         self.hit_add(b, Act::City);
         y += 40.0;
@@ -397,9 +411,9 @@ impl App {
         for (id, label, on) in toggles {
             let row = R::new(v.x, y, 290.0, 30.0);
             let a = Act::Toggle(id);
-            if self.hovered(a) { self.g.rrect(R::new(row.x - 6.0, row.y, row.w + 12.0, row.h), 8.0, CARD); }
+            if self.hovered(a) { self.g.rrect(R::new(row.x - 6.0, row.y, row.w + 12.0, row.h), 8.0, card()); }
             let sw = R::new(row.x, row.cy() - 10.0, 36.0, 20.0);
-            self.g.rrect(sw, 10.0, if on { ac } else { CARD2 });
+            self.g.rrect(sw, 10.0, if on { ac } else { card2() });
             self.g.circle(if on { sw.right() - 10.0 } else { sw.x + 10.0 }, sw.cy(), 7.0, if on { C::rgb(0x111111) } else { MUTED });
             self.g.text(label, R::new(row.x + 48.0, row.y, row.w - 48.0, row.h), 13.0, 400, TEXT, Align::Left);
             self.hit_add(row, a);
@@ -415,10 +429,10 @@ impl App {
             let row = R::new(dx, dy, v.right() - dx, 30.0);
             let a = Act::DockToggle(id);
             let enabled = id == 0 || self.s.dock;
-            if self.hovered(a) && enabled { self.g.rrect(R::new(row.x - 6.0, row.y, row.w + 12.0, row.h), 8.0, CARD); }
+            if self.hovered(a) && enabled { self.g.rrect(R::new(row.x - 6.0, row.y, row.w + 12.0, row.h), 8.0, card()); }
             let sw = R::new(row.x, row.cy() - 10.0, 36.0, 20.0);
             let k = if enabled { 1.0 } else { 0.4 };
-            self.g.rrect(sw, 10.0, if on { ac.a(k) } else { CARD2 });
+            self.g.rrect(sw, 10.0, if on { ac.a(k) } else { card2() });
             self.g.circle(if on { sw.right() - 10.0 } else { sw.x + 10.0 }, sw.cy(), 7.0, if on { C::rgb(0x111111) } else { MUTED.a(k) });
             self.g.text(label, R::new(row.x + 48.0, row.y, row.w - 48.0, row.h), 13.0, 400, TEXT.a(k), Align::Left);
             if enabled { self.hit_add(row, a); }
@@ -428,10 +442,33 @@ impl App {
         for (i, (n, label)) in [(40u32, "S"), (48, "M"), (56, "L"), (64, "XL")].iter().enumerate() {
             let b = R::new(dx + 80.0 + i as f32 * 48.0, dy, 42.0, 28.0);
             let a = Act::DockSize(*n);
-            self.g.rrect(b, 8.0, if self.hovered(a) { LINE } else { CARD2 });
+            self.g.rrect(b, 8.0, if self.hovered(a) { line() } else { card2() });
             if self.s.dock_size == *n { self.g.rrect_line(b.inset(1.0), 7.0, ac, 2.0); }
             self.g.text(label, b, 12.0, 600, TEXT, Align::Center);
             if self.s.dock { self.hit_add(b, a); }
+        }
+        dy += 44.0;
+        self.g.text("LOOK", R::new(dx, dy, 200.0, 16.0), 11.0, 600, MUTED, Align::Left);
+        dy += 22.0;
+        for (i, label) in ["Solid", "Glass"].iter().enumerate() {
+            let b = R::new(dx + i as f32 * 84.0, dy, 78.0, 28.0);
+            let a = Act::Look(i == 1);
+            self.g.rrect(b, 8.0, if self.hovered(a) { line() } else { card2() });
+            if (self.s.glass) == (i == 1) { self.g.rrect_line(b.inset(1.0), 7.0, ac, 2.0); }
+            self.g.text(label, b, 12.0, 600, TEXT, Align::Center);
+            self.hit_add(b, a);
+        }
+        if self.s.glass {
+            dy += 36.0;
+            self.g.text("Tint", R::new(dx, dy + 4.0, 60.0, 20.0), 13.0, 400, TEXT, Align::Left);
+            for (i, label) in ["Clear", "Medium", "Dark"].iter().enumerate() {
+                let b = R::new(dx + 44.0 + i as f32 * 74.0, dy, 68.0, 28.0);
+                let a = Act::Tint(i as u8);
+                self.g.rrect(b, 8.0, if self.hovered(a) { line() } else { card2() });
+                if self.s.glass_tint == i as u8 { self.g.rrect_line(b.inset(1.0), 7.0, ac, 2.0); }
+                self.g.text(label, b, 12.0, 600, TEXT, Align::Center);
+                self.hit_add(b, a);
+            }
         }
         y += 4.0;
         self.g.text("Accent colour", R::new(v.x, y, 200.0, 20.0), 13.0, 400, TEXT, Align::Left);
@@ -442,7 +479,7 @@ impl App {
             self.g.circle(x, y + 13.0, 13.0, C::rgb(*c));
             self.hit_add(R::new(x - 14.0, y - 1.0, 28.0, 28.0), Act::Accent(i));
         }
-        let about = format!("Asmo 2.2 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
+        let about = format!("Asmo 2.3 (native) · using {:.1} MB of memory · right-click the tray icon to quit", self.mem_mb);
         self.g.text(&about, R::new(v.x, v.bottom() - 20.0, v.w, 18.0), 12.0, 400, MUTED, Align::Left);
     }
 }
@@ -457,7 +494,7 @@ impl App {
         let prev = R::new(cal.x, cal.y, 30.0, 30.0);
         let next = R::new(cal.right() - 30.0, cal.y, 30.0, 30.0);
         for (b, a, t) in [(prev, Act::CalPrev, "‹"), (next, Act::CalNext, "›")] {
-            self.g.rrect(b, 9.0, if self.hovered(a) { LINE } else { CARD2 });
+            self.g.rrect(b, 9.0, if self.hovered(a) { line() } else { card2() });
             self.g.text(t, R::new(b.x, b.y - 2.0, b.w, b.h), 20.0, 400, TEXT, Align::Center);
             self.hit_add(b, a);
         }
@@ -476,7 +513,7 @@ impl App {
             let sel = (y, m, d) == self.cal_sel;
             let today = (y, m, d) == (ty, tm, td);
             let a = Act::CalDay(y, m, d);
-            if sel { self.g.rrect(b, 10.0, ac); } else if self.hovered(a) { self.g.rrect(b, 10.0, CARD2); }
+            if sel { self.g.rrect(b, 10.0, ac); } else if self.hovered(a) { self.g.rrect(b, 10.0, card2()); }
             let col = if sel { C::rgb(0x111111) } else if today { ac } else if m != cm { DIM } else { TEXT };
             self.g.text(&d.to_string(), b, 13.0, if sel || today { 700 } else { 400 }, col, Align::Center);
             if with_rem.contains(&(data::key(y, m, d, 0, 0) / 10_000)) { self.g.circle(b.cx(), b.bottom() - 5.0, 2.0, col.a(0.8)); }
@@ -492,7 +529,7 @@ impl App {
         if items.is_empty() { self.g.text("No reminders on this day.", R::new(day.x, ry, day.w, 20.0), 13.0, 400, MUTED, Align::Left); }
         for r in items.iter().take(7) {
             let row = R::new(day.x, ry, day.w, 38.0);
-            self.g.rrect(row, 12.0, CARD2);
+            self.g.rrect(row, 12.0, card2());
             let tick = R::new(row.x + 8.0, row.y + 9.0, 20.0, 20.0);
             if r.done { self.g.circle(tick.cx(), tick.cy(), 9.0, ac); } else { self.g.ring(tick.cx(), tick.cy(), 8.0, MUTED, 2.0); }
             self.hit_add(tick, Act::RemToggle(r.id));
@@ -501,7 +538,7 @@ impl App {
             self.g.text(&tl, R::new(row.x + 36.0, row.y, 70.0, row.h), 13.0, 600, ac, Align::Left);
             self.g.text(&r.text, R::new(row.x + 106.0, row.y, row.w - 140.0, row.h), 13.0, 400, if r.done { MUTED } else { TEXT }, Align::Left);
             let x = R::new(row.right() - 30.0, row.y + 8.0, 22.0, 22.0);
-            if self.hovered(Act::RemDel(r.id)) { self.g.rrect(x, 6.0, LINE); }
+            if self.hovered(Act::RemDel(r.id)) { self.g.rrect(x, 6.0, line()); }
             self.g.text("✕", x, 11.0, 400, MUTED, Align::Center);
             self.hit_add(x, Act::RemDel(r.id));
             ry += 44.0;
@@ -516,7 +553,7 @@ impl App {
     fn view_clipboard(&mut self, v: R) {
         self.g.text("CLIPBOARD HISTORY", R::new(v.x, v.y, 300.0, 24.0), 11.0, 600, MUTED, Align::Left);
         let clear = R::new(v.right() - 64.0, v.y - 2.0, 64.0, 26.0);
-        self.g.rrect(clear, 8.0, if self.hovered(Act::ClipClear) { LINE } else { CARD2 });
+        self.g.rrect(clear, 8.0, if self.hovered(Act::ClipClear) { line() } else { card2() });
         self.g.text("Clear", clear, 12.0, 500, TEXT, Align::Center);
         self.hit_add(clear, Act::ClipClear);
         let list = R::new(v.x, v.y + 34.0, v.w, v.h - 34.0);
@@ -537,7 +574,7 @@ impl App {
             if row.bottom() < list.y || row.y > list.bottom() { continue; }
             let a = Act::ClipCopy(c.id);
             let vis = clamp_y(row, list);
-            self.g.rrect(row, 12.0, if self.hovered(a) { LINE } else { CARD2 });
+            self.g.rrect(row, 12.0, if self.hovered(a) { line() } else { card2() });
             if flash == Some(c.id) { self.g.rrect_line(row.inset(1.0), 11.0, C::rgb(self.accent()), 2.0); }
             let one: String = c.text.chars().take(400).map(|ch| if ch == '\n' || ch == '\r' || ch == '\t' { ' ' } else { ch }).collect();
             self.g.clip(R::new(row.x + 12.0, row.y + 6.0, row.w - 90.0, rh - 12.0));
@@ -548,7 +585,7 @@ impl App {
             self.g.text(&ago, R::new(row.right() - 74.0, row.y, 36.0, rh), 11.0, 400, MUTED, Align::Right);
             self.hit_add(vis, a);
             let x = R::new(row.right() - 32.0, row.y + 17.0, 22.0, 22.0);
-            if self.hovered(Act::ClipDel(c.id)) { self.g.rrect(x, 6.0, CARD); }
+            if self.hovered(Act::ClipDel(c.id)) { self.g.rrect(x, 6.0, card()); }
             self.g.text("✕", x, 11.0, 400, MUTED, Align::Center);
             self.hit_add(clamp_y(x, list), Act::ClipDel(c.id));
         }
@@ -563,11 +600,11 @@ impl App {
         let main = R::new(v.x, v.y, v.w - pw - 14.0, v.h);
         self.g.text("SHELF", R::new(main.x, main.y, 120.0, 24.0), 11.0, 600, MUTED, Align::Left);
         let clear = R::new(main.right() - 60.0, main.y - 2.0, 60.0, 26.0);
-        self.g.rrect(clear, 8.0, if self.hovered(Act::ShelfClear) { LINE } else { CARD2 });
+        self.g.rrect(clear, 8.0, if self.hovered(Act::ShelfClear) { line() } else { card2() });
         self.g.text("Clear", clear, 12.0, 500, TEXT, Align::Center);
         self.hit_add(clear, Act::ShelfClear);
         let area = R::new(main.x, main.y + 34.0, main.w, main.h - 34.0);
-        self.g.rrect_line(area.inset(1.0), 16.0, LINE, 2.0);
+        self.g.rrect_line(area.inset(1.0), 16.0, line(), 2.0);
         self.hit_add(area, Act::ShelfList);
         if self.d.shelf.is_empty() {
             self.g.text("Drag files onto Asmo to keep them handy.", R::new(area.x, area.cy() - 20.0, area.w, 20.0), 13.0, 400, MUTED, Align::Center);
@@ -586,7 +623,7 @@ impl App {
                 let t = R::new(inner.x + (i % cols) as f32 * (tw + 8.0), inner.y + (i / cols) as f32 * (th + 8.0) - self.shelf_scroll, tw, th);
                 if t.bottom() < inner.y || t.y > inner.bottom() { continue; }
                 let a = Act::ShelfOpen(f.id);
-                self.g.rrect(t, 12.0, if self.hovered(a) || self.hovered(Act::ShelfDel(f.id)) { LINE } else { CARD2 });
+                self.g.rrect(t, 12.0, if self.hovered(a) || self.hovered(Act::ShelfDel(f.id)) { line() } else { card2() });
                 match self.file_bitmap(&f.path) {
                     Some(b) => self.g.bitmap(&b, R::new(t.cx() - 16.0, t.y + 12.0, 32.0, 32.0), 0.0),
                     None => icon(self, "folder", t.cx() - 14.0, t.y + 14.0, 28.0, MUTED),
@@ -597,7 +634,7 @@ impl App {
                 self.hit_add(clamp_y(t, inner), a);
                 if self.hovered(a) || self.hovered(Act::ShelfDel(f.id)) {
                     let x = R::new(t.right() - 24.0, t.y + 4.0, 20.0, 20.0);
-                    self.g.circle(x.cx(), x.cy(), 10.0, if self.hovered(Act::ShelfDel(f.id)) { C::rgb(0xe5484d) } else { CARD });
+                    self.g.circle(x.cx(), x.cy(), 10.0, if self.hovered(Act::ShelfDel(f.id)) { C::rgb(0xe5484d) } else { card() });
                     self.g.text("✕", x, 10.0, 600, TEXT, Align::Center);
                     self.hit_add(clamp_y(x, inner), Act::ShelfDel(f.id));
                 }
@@ -607,7 +644,7 @@ impl App {
         }
         // phone
         let pc = R::new(v.right() - pw, v.y, pw, v.h);
-        self.g.rrect(pc, 18.0, CARD);
+        self.g.rrect(pc, 18.0, card());
         self.g.text("PHONE", R::new(pc.x + 14.0, pc.y + 12.0, 100.0, 16.0), 11.0, 600, MUTED, Align::Left);
         if !self.s.phone {
             self.g.text_wrap("Phone transfer is off. Turn it on in Settings.", R::new(pc.x + 14.0, pc.y + 40.0, pc.w - 28.0, 60.0), 12.5, 400, MUTED, Align::Left);
@@ -628,7 +665,7 @@ impl App {
             self.g.text("Starting…", R::new(pc.x + 14.0, pc.y + 40.0, pc.w - 28.0, 20.0), 12.5, 400, MUTED, Align::Left);
         }
         let rb = R::new(pc.x + 14.0, pc.bottom() - 46.0, pc.w - 28.0, 32.0);
-        self.g.rrect(rb, 10.0, if self.hovered(Act::ShelfReceived) { LINE } else { CARD2 });
+        self.g.rrect(rb, 10.0, if self.hovered(Act::ShelfReceived) { line() } else { card2() });
         self.g.text("Open received files", rb, 12.5, 500, TEXT, Align::Center);
         self.hit_add(rb, Act::ShelfReceived);
         let _ = ac;

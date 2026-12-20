@@ -29,6 +29,60 @@ pub fn volume() -> Option<(f32, bool)> {
 pub fn set_volume(x: f32) { unsafe { if let Some(v) = endpoint() { let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null()); } } }
 pub fn toggle_mute() { unsafe { if let Some(v) = endpoint() { if let Ok(m) = v.GetMute() { let _ = v.SetMute(!m.as_bool(), std::ptr::null()); } } } }
 
+// ------------------------------------------------------------ glass: blur behind a window, cut to a shape
+#[repr(C)]
+struct AccentPolicy { state: i32, flags: i32, gradient: u32, anim: i32 }
+#[repr(C)]
+struct CompAttr { attrib: i32, data: *mut core::ffi::c_void, size: usize }
+type SetCompAttr = unsafe extern "system" fn(HWND, *mut CompAttr) -> BOOL;
+
+/// Ask Windows to blur whatever is behind `hwnd` (Windows 10 and 11). Returns false if this
+/// Windows version doesn't offer it; the glass theme then shows as tinted, see-through glass.
+pub fn set_blur(hwnd: HWND, on: bool) -> bool {
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    unsafe {
+        let Ok(user32) = LoadLibraryW(w!("user32.dll")) else { return false };
+        let Some(f) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else { return false };
+        let f: SetCompAttr = std::mem::transmute(f);
+        let mut policy = AccentPolicy { state: if on { 3 } else { 0 }, flags: 0, gradient: 0, anim: 0 }; // 3 = blur behind
+        let mut data = CompAttr { attrib: 19, data: &mut policy as *mut _ as *mut _, size: std::mem::size_of::<AccentPolicy>() }; // 19 = accent policy
+        f(hwnd, &mut data).as_bool()
+    }
+}
+
+/// One shape of a window region: a rectangle in window pixels with rounded corners
+/// (`top_round` false keeps the top corners square, for the notch).
+#[derive(Clone, Copy, PartialEq)]
+pub struct Shape { pub l: i32, pub t: i32, pub r: i32, pub b: i32, pub rad: i32, pub top_round: bool }
+
+/// Cut the window (and its blur) to these shapes. An empty list removes the cut.
+pub fn set_shapes(hwnd: HWND, shapes: &[Shape]) {
+    unsafe {
+        if shapes.is_empty() { let _ = SetWindowRgn(hwnd, None, true); return; }
+        let all = CreateRectRgn(0, 0, 0, 0);
+        for s in shapes {
+            let d = (s.rad * 2).max(1);
+            let rr = CreateRoundRectRgn(s.l, s.t, s.r + 1, s.b + 1, d, d);
+            let _ = CombineRgn(all, all, rr, RGN_OR);
+            let _ = DeleteObject(rr);
+            if !s.top_round {
+                let top = CreateRectRgn(s.l, s.t, s.r, (s.b - s.rad).max(s.t));
+                let _ = CombineRgn(all, all, top, RGN_OR);
+                let _ = DeleteObject(top);
+            }
+        }
+        let _ = SetWindowRgn(hwnd, all, true); // the window now owns the region
+    }
+}
+
+/// Let a normal (non-layered) window show per-pixel transparency, for the glass popups.
+pub fn see_through(hwnd: HWND, on: bool) {
+    use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
+    use windows::Win32::UI::Controls::MARGINS;
+    let m = if on { MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 } } else { MARGINS::default() };
+    unsafe { let _ = DwmExtendFrameIntoClientArea(hwnd, &m); }
+}
+
 // ------------------------------------------------------------ file icons
 /// The large (32 px) shell icon for a file or folder. The caller destroys it.
 pub fn file_icon(path: &str) -> Option<HICON> {

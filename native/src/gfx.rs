@@ -218,24 +218,50 @@ impl Gfx {
         }
     }
     /// The island: square top corners, rounded bottom corners.
-    pub fn island(&self, r: R, rad: f32, c: C) {
+    /// The island's outline: square top corners, rounded bottom corners.
+    fn island_geom(&self, r: R, rad: f32) -> Option<ID2D1PathGeometry> {
         let rad = rad.min(r.h / 2.0).min(r.w / 2.0);
         unsafe {
-            if let Ok(g) = self.factory.CreatePathGeometry() {
-                if let Ok(s) = g.Open() {
-                    let p = |x: f32, y: f32| D2D_POINT_2F { x, y };
-                    s.BeginFigure(p(r.x, r.y), D2D1_FIGURE_BEGIN_FILLED);
-                    s.AddLine(p(r.right(), r.y));
-                    s.AddLine(p(r.right(), r.bottom() - rad));
-                    s.AddArc(&D2D1_ARC_SEGMENT { point: p(r.right() - rad, r.bottom()), size: D2D_SIZE_F { width: rad, height: rad }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL });
-                    s.AddLine(p(r.x + rad, r.bottom()));
-                    s.AddArc(&D2D1_ARC_SEGMENT { point: p(r.x, r.bottom() - rad), size: D2D_SIZE_F { width: rad, height: rad }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL });
-                    s.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    let _ = s.Close();
-                    self.set(c);
-                    self.rt.FillGeometry(&g, &self.brush, None);
-                }
-            }
+            let g = self.factory.CreatePathGeometry().ok()?;
+            let s = g.Open().ok()?;
+            let p = |x: f32, y: f32| D2D_POINT_2F { x, y };
+            s.BeginFigure(p(r.x, r.y), D2D1_FIGURE_BEGIN_FILLED);
+            s.AddLine(p(r.right(), r.y));
+            s.AddLine(p(r.right(), r.bottom() - rad));
+            s.AddArc(&D2D1_ARC_SEGMENT { point: p(r.right() - rad, r.bottom()), size: D2D_SIZE_F { width: rad, height: rad }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL });
+            s.AddLine(p(r.x + rad, r.bottom()));
+            s.AddArc(&D2D1_ARC_SEGMENT { point: p(r.x, r.bottom() - rad), size: D2D_SIZE_F { width: rad, height: rad }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL });
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            s.Close().ok()?;
+            Some(g)
+        }
+    }
+    pub fn island(&self, r: R, rad: f32, c: C) {
+        if let Some(g) = self.island_geom(r, rad) { self.set(c); unsafe { self.rt.FillGeometry(&g, &self.brush, None); } }
+    }
+    /// A thin edge just inside the island (the glass theme's light rim).
+    pub fn island_line(&self, r: R, rad: f32, c: C, width: f32) {
+        let r = R::new(r.x + width / 2.0, r.y - 2.0, r.w - width, r.h + 2.0 - width / 2.0);
+        if let Some(g) = self.island_geom(r, rad) { self.set(c); unsafe { self.rt.DrawGeometry(&g, &self.brush, width, None); } }
+    }
+    fn gradient(&self, x0: f32, y0: f32, x1: f32, y1: f32, stops: &[(f32, C)]) -> Option<ID2D1LinearGradientBrush> {
+        unsafe {
+            let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: c.a(self.alpha).d2() }).collect();
+            let coll = self.rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: x0, y: y0 }, endPoint: D2D_POINT_2F { x: x1, y: y1 } };
+            self.rt.CreateLinearGradientBrush(&props, None, &coll).ok()
+        }
+    }
+    /// Fill the island with a top-to-bottom gradient (the glass sheen).
+    pub fn island_grad(&self, r: R, rad: f32, stops: &[(f32, C)]) {
+        if let (Some(g), Some(b)) = (self.island_geom(r, rad), self.gradient(r.x, r.y, r.x, r.bottom(), stops)) {
+            unsafe { self.rt.FillGeometry(&g, &b, None); }
+        }
+    }
+    /// Rounded rectangle with a top-to-bottom gradient.
+    pub fn rrect_grad(&self, r: R, rad: f32, stops: &[(f32, C)]) {
+        if let Some(b) = self.gradient(r.x, r.y, r.x, r.bottom(), stops) {
+            unsafe { self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2(), radiusX: rad, radiusY: rad }, &b); }
         }
     }
     pub fn clip(&self, r: R) { unsafe { self.rt.PushAxisAlignedClip(&r.d2(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); } }
